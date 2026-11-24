@@ -47,6 +47,11 @@ def hook_files(plugin, files):
         yield Path("eslint.config.js"), eslint_config
 
 
+def check_output_directory(directory):
+    if ROOT not in directory.parents or directory.resolve() != directory:
+        raise SystemExit(f"Refusing to sync through a symlinked or external directory: {directory}")
+
+
 def needs_copy(source, destination):
     return (
         destination.is_symlink()
@@ -68,6 +73,7 @@ def main():
     copy = []
     for plugin in plugins:
         package = ROOT / plugin["source"]["path"]
+        check_output_directory(package)
         source = ROOT / "plugins" / plugin["name"]
         expected = dict(skill_files(source, files))
         if (package / NATIVE_HOOKS).is_file():
@@ -78,6 +84,8 @@ def main():
                 or path == package / "eslint.config.js")
             and path != package / NATIVE_HOOKS and (path.is_file() or path.is_symlink())
         }
+        for directory in sorted({(package / relative).parent for relative in existing | expected.keys()}):
+            check_output_directory(directory)
         remove.extend(package / relative for relative in sorted(existing - expected.keys()))
         for relative, source in sorted(expected.items()):
             destination = package / relative

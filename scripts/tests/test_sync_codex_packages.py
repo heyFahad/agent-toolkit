@@ -1,4 +1,4 @@
-"""Regression test for preserving untracked files in generated packages."""
+"""Regression tests for safe writes to generated packages."""
 
 import json
 import os
@@ -59,6 +59,17 @@ def main():
         assert not stale.exists(), "tracked stale output should be pruned"
         assert local_skill.read_text() == "canonical\n"
         run(root, sys.executable, sync, "--check")
+        run(root, "git", "add", "--", f"{package}/SKILL.md")
+
+        sibling_skill = write(root, "other-checkout/example/SKILL.md", "other checkout data\n")
+        skills_dir = root / "codex-plugins/example/skills"
+        shutil.rmtree(skills_dir)
+        skills_dir.symlink_to(root / "other-checkout")
+        for options in ([], ["--check"]):
+            result = run(root, sys.executable, sync, *options, check=False)
+            assert result.returncode != 0, result.stdout
+            assert "symlinked" in result.stderr, result.stderr
+            assert sibling_skill.read_text() == "other checkout data\n"
 
 
 if __name__ == "__main__":
