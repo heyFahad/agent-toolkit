@@ -61,6 +61,19 @@ def main():
         run(root, sys.executable, sync, "--check")
         run(root, "git", "add", "--", f"{package}/SKILL.md")
 
+        local_skill.unlink()
+        local_skill.mkdir()
+        stale.write_text("obsolete package file\n")
+        for options in ([], ["--check"]):
+            result = run(root, sys.executable, sync, *options, check=False)
+            assert result.returncode != 0, result.stdout
+            assert "directory" in result.stderr and f"{package}/SKILL.md" in result.stderr, result.stderr
+            assert not list(local_skill.iterdir()), "sync copied into the conflicting directory"
+            assert stale.is_file(), "sync removed a file before reporting the directory collision"
+        local_skill.rmdir()
+        run(root, sys.executable, sync)
+        run(root, sys.executable, sync, "--check")
+
         sibling_skill = write(root, "other-checkout/example/SKILL.md", "other checkout data\n")
         skills_dir = root / "codex-plugins/example/skills"
         shutil.rmtree(skills_dir)

@@ -89,6 +89,8 @@ def main():
         remove.extend(package / relative for relative in sorted(existing - expected.keys()))
         for relative, source in sorted(expected.items()):
             destination = package / relative
+            if not destination.is_symlink() and destination.is_dir():
+                raise SystemExit(f"Move the conflicting directory before syncing: {destination.relative_to(ROOT)}")
             if needs_copy(source, destination):
                 copy.append((source, destination))
 
