@@ -16,11 +16,12 @@
       "Set up a stacked-epic trunk for this feature"
     ]
   },
-  "version": "2.4.0",
+  "version": "2.4.1",
   "author": {
     "name": "Fahad Javed",
     "email": "fahad@heyfahad.dev",
     "url": "https://heyfahad.dev"
   },
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json"
 }

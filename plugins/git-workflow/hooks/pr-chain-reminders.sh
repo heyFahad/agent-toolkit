@@ -8,14 +8,15 @@
 #                                    after the user's approval), then
 #                                    branch-cleanup
 #
-# PostToolUse runs only when the command succeeded (a failed one fires
-# PostToolUseFailure instead), so a failed gh pr create brings no reminder.
-# It reads only the command.
+# Claude Code sends failures to PostToolUseFailure. Codex also calls
+# PostToolUse for failures and supplies stdout/stderr without the exit code.
+# Its PreToolUse handler adds a success marker to standalone PR commands.
 # Keep this bash 3.2 compatible: it runs under macOS's /bin/bash.
 set -uo pipefail
 
 HERE=${BASH_SOURCE[0]%/*}
-COMMAND=$(jq -r '.tool_input.command // ""')
+INPUT=$(cat)
+COMMAND=$(jq -r '.tool_input.command // ""' <<<"$INPUT")
 
 # Fast path: almost no command opens or readies a PR.
 printf '%s' "$COMMAND" | grep -qE '(create|new|submit|ready)' || exit 0
@@ -23,21 +24,66 @@ printf '%s' "$COMMAND" | grep -qE '(create|new|submit|ready)' || exit 0
 # shellcheck source-path=SCRIPTDIR source=lib/commands.sh
 . "$HERE/lib/commands.sh"
 
-OPENED=false READIED=false
-while IFS= read -r seg; do
-  hc_words "$seg"
-  [ "$i" -lt "${#words[@]}" ] || continue
-  [ "${words[$i]##*/}" = gh ] || continue
+pr_action() {
+  local w
+  hc_words "$1"
+  [ "$i" -lt "${#words[@]}" ] && [ "${words[$i]##*/}" = gh ] || return 0
   hc_gh_command
+  if [ "${2:-}" = --codex ]; then
+    # Instrument direct gh invocations only. Wrappers may change the status.
+    [ "$i" -eq 0 ] || return 0
+    for w in "${words[@]:$gh_args}"; do
+      case "$w" in -h | --help) return 0 ;; esac
+    done
+  fi
   case "$gh_sub" in
-    "pr create" | "pr new" | "stack submit") OPENED=true ;;
+    "pr create" | "pr new" | "stack submit") echo opened ;;
     "pr ready")
-      undo=false
-      for w in "${words[@]:$gh_args}"; do [ "$w" != --undo ] || undo=true; done
-      [ "$undo" = true ] || READIED=true
+      for w in "${words[@]:$gh_args}"; do [ "$w" != --undo ] || return 0; done
+      echo readied
       ;;
   esac
-done < <(hc_segments "$COMMAND")
+}
+
+OPENED=false READIED=false
+single_command() {
+  # A chain or pipeline can succeed even if its PR command failed.
+  # An unquoted comment could swallow the appended marker.
+  local pattern
+  IFS= read -r pattern <<'REGEX'
+^([^#;&|()\\"']|\\.|"([^"\\]|\\.)*"|'[^']*')+$
+REGEX
+  [[ $1 != *$'\n'* && $1 =~ $pattern ]]
+}
+
+if [ "${1:-}" = --codex ]; then
+  MARKER=__agent_toolkit_pr_command_succeeded__
+  event=$(jq -r '.hook_event_name' <<<"$INPUT")
+  if [ "$event" = PreToolUse ]; then
+    single_command "$COMMAND" || exit 0
+    action=$(pr_action "$COMMAND" --codex)
+    [ -n "$action" ] || exit 0
+    # Keep gh as a top-level command so Codex can match its prefix rules.
+    updated=$(printf '%s && printf %s %s' "$COMMAND" "'\n%s\n'" "'$MARKER:$action'")
+    jq -n --arg command "$updated" '{hookSpecificOutput: {hookEventName: "PreToolUse",
+      permissionDecision: "allow", updatedInput: {command: $command}}}'
+    exit 0
+  fi
+  [ "$event" = PostToolUse ] || exit 0
+  result=$(jq -r '.tool_response | strings | sub("\\r?\\n$"; "") | split("\n") | last' <<<"$INPUT")
+  case "$result" in
+    "$MARKER:opened") OPENED=true ;;
+    "$MARKER:readied") READIED=true ;;
+  esac
+else
+  while IFS= read -r seg; do
+    action=$(pr_action "$seg")
+    case "$action" in
+      opened) OPENED=true ;;
+      readied) READIED=true ;;
+    esac
+  done < <(hc_segments "$COMMAND")
+fi
 
 TEXT=""
 add() { TEXT="${TEXT:+$TEXT$'\n'}$1"; }

@@ -15,11 +15,12 @@
       "Humanize this PR description before I post it"
     ]
   },
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": {
     "name": "Fahad Javed",
     "email": "fahad@heyfahad.dev",
     "url": "https://heyfahad.dev"
   },
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json"
 }

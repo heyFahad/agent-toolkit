@@ -6,7 +6,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-RESOLVER="$HERE/../../../../skills/branching-pr-workflow/scripts/resolve-preprod-branch.sh"
+RESOLVER="$HERE/../../skills/branching-pr-workflow/scripts/resolve-preprod-branch.sh"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

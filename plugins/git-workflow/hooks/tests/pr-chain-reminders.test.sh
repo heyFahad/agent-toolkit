@@ -59,5 +59,45 @@ check "git status" none "$(remind 'git status')"
 check "echo gh pr create" none "$(remind 'echo gh pr create')"
 check "gh pr view" none "$(remind 'gh pr view 7')"
 
+codex_hook() {
+  jq -n --arg event "$1" --arg command "$2" --arg response "${3:-}" \
+    '{hook_event_name: $event, tool_input: {command: $command}, tool_response: $response}' |
+    PATH="$TMP/without" /bin/bash "$HOOK" --codex
+}
+
+# Run the actual rewritten command with a gh fixture, then send its output to
+# the post hook. A failure may print normal-looking text before exiting.
+cat >"$TMP/gh" <<'SH'
+#!/bin/bash
+printf '%s\n' 'https://github.com/o/r/pull/7'
+exit "${GH_FIXTURE_STATUS:-0}"
+SH
+chmod +x "$TMP/gh"
+for verb in 'pr create --draft --title "Fix (CI); & tests #7"' 'pr new --draft' 'stack submit --auto' 'pr ready 7'; do
+  cmd="$TMP/gh $verb"
+  prepare=$(codex_hook PreToolUse "$cmd")
+  check "Codex rewrites $verb" allow "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$prepare")"
+  updated=$(jq -r '.hookSpecificOutput.updatedInput.command' <<<"$prepare")
+  case "$updated" in
+    "$cmd && printf "*) check "Codex keeps gh at the top level for $verb" true true ;;
+    *) check "Codex keeps gh at the top level for $verb" "$cmd && printf …" "$updated" ;;
+  esac
+  expected=$CHECK_PR
+  if [ "$verb" = 'pr ready 7' ]; then
+    expected=$CLEANUP
+  fi
+  out=$(bash -c "$updated")
+  check "Codex success preserves status for $verb" 0 "$?"
+  check "Codex reminds on successful $verb" "$expected" \
+    "$(codex_hook PostToolUse "$updated" "$out" | jq -r '.hookSpecificOutput.additionalContext')"
+  out=$(GH_FIXTURE_STATUS=1 bash -c "$updated")
+  check "Codex failure preserves status for $verb" 1 "$?"
+  check "Codex skips reminder on failed $verb" "" "$(codex_hook PostToolUse "$updated" "$out")"
+done
+for cmd in 'gh pr create || true' 'gh pr ready 7 &' 'gh pr ready 7 | cat' 'gh pr ready 7 --undo' 'gh pr ready 7 # note' \
+  'gh pr create --help' 'gh pr view --jq "thing; gh pr create"' 'false && gh pr ready 7'; do
+  check "Codex leaves $cmd alone" "" "$(codex_hook PreToolUse "$cmd")"
+done
+
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

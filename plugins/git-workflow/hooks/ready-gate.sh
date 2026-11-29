@@ -136,7 +136,7 @@ check_ready() {
 
   if [ -n "$preprod" ] && [ "$base" = "$preprod" ]; then
     [ "$labeled" = true ] && return 0
-    block "$url is a pre-prod PR without $LABEL. Don't mark it ready yet: ask the user to test the running app and approve; check-pr adds the label once they do."
+    block "$url is a pre-prod PR without $LABEL. Ask the user to test the running app and approve, then follow check-pr to apply the label."
     return
   fi
   if [ -z "$default" ]; then

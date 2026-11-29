@@ -14,10 +14,11 @@
       "Check whether this branch's lockfile matches the package manager I'm about to use"
     ]
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": {
     "name": "Fahad Javed",
     "email": "fahad@heyfahad.dev",
     "url": "https://heyfahad.dev"
-  }
+  },
+  "hooks": "./hooks/codex.json"
 }
