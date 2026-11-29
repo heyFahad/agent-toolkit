@@ -16,21 +16,17 @@ codex plugin marketplace add /path/to/agent-toolkit
 codex plugin add git-workflow@agent-toolkit
 ```
 
-Run `python3 scripts/check-codex-plugins.py` to install the checkout and verify discovery in an isolated Codex settings directory. Run `claude plugin validate .` or pass a plugin directory or `skills/` to validate Claude Code packages.
+Run `python3 scripts/check-codex-plugins.py` to install the checkout and verify discovery in an isolated Codex settings directory. Run `claude plugin validate plugins/<name>` to validate a Claude Code package and `claude plugin validate plugins/<name>/skills --strict` to check its skills.
 
 ## Repo layout
 
 - `AGENTS.md` holds the standing rules that apply even when plugins are unavailable.
-- `skills/<name>/SKILL.md`: the real, canonical content for every skill, in the flat layout external tools expect.
-- `plugins/<name>/` holds the Claude Code manifests, skill symlinks, and shared hook scripts.
-- `codex-plugins/<name>/` holds the Codex manifests and generated runtime files. Codex installs the contents of each package directory, so its runtime files live inside that directory.
-- `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` list the same plugin names in each host's format.
+- `plugins/<name>/` contains both hosts' manifests, the shared hook scripts, and the canonical skills with their supporting files and tests.
+- `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` point to the same directories in each host's format.
 
-Edit canonical skills under `skills/`. The links in `plugins/<name>/skills/` determine which skills each plugin ships. Run `python3 scripts/sync-codex-packages.py` and commit the refreshed Codex copies with the source change. Skill tests stay with the canonical files.
+Edit a skill directly under `plugins/<name>/skills/`. Keep its references and helpers inside the package so each host can load them from its own plugin cache. `npx skills add . --list` lists the standalone skills from the same directories.
 
-Claude Code follows the existing symlinks during plugin loading. Its validator may report that it skipped symlinks while checking a plugin directory. The canonical skills are validated separately.
-
-Claude Code reads `plugins/<name>/hooks/hooks.json`. For Codex, register command hooks in `codex-plugins/<name>/hooks/codex.json`. The sync script copies their shared scripts and support files from the Claude Code package. CI checks that each shared command hook is discovered by Codex for the same event.
+Claude Code reads `plugins/<name>/hooks/hooks.json`. The Codex manifest selects `hooks/codex.json` in the same package. Both definitions can call the same scripts. CI checks that Codex discovers each shared command hook for the same event.
 
 Check the event payload and decision when porting a hook. Codex sends `PostToolUse` for failed Bash commands and its payload omits the exit status. The PR reminders use a `PreToolUse` rewrite to emit a success marker for standalone PR commands. Codex continues a tool call after an unsupported `permissionDecision: "ask"` response, so its label gate denies the action and the `check-pr` skill guides the user through applying the label. The Claude Code agent handlers stay in its config. [Codex hook reference](https://learn.chatgpt.com/docs/hooks)
 
@@ -39,12 +35,10 @@ Check the event payload and decision when porting a hook. Codex sends `PostToolU
 Every push and PR to `main` (`.github/workflows/validate.yml`) checks:
 
 - the Claude Code marketplace manifest, with `claude plugin validate --strict`
-- Codex package files against their canonical sources
-- the Codex marketplace catalog, enabled plugins, and discovered skills and command hooks in an isolated settings directory
-- every plugin directory, with plain (non-strict) `claude plugin validate`, since the symlink notice above would otherwise fail a strict check
-- the canonical `skills/` directory, with `claude plugin validate --strict` (no symlinks there to trip that check)
-- every shell script under `plugins/` and `skills/` (hooks and skill helper scripts), for valid bash syntax and the executable bit
-- every `*.test.sh` under `plugins/` and `skills/` (plain bash plus `jq`, no framework; run one directly with `bash`)
+- the shared marketplace paths, enabled Codex plugins, and discovered skills and command hooks in an isolated settings directory
+- every Claude Code package and each package's canonical skills, using strict validation for the skills
+- every shell script under `plugins/` for valid Bash syntax and the executable bit
+- every `*.test.sh` under `plugins/` using Bash
 - every `hooks.json`'s `if` patterns, for valid wildcard syntax (`claude plugin validate` never reads `hooks.json` at all, so this is the only check that catches it)
 
 Run the same checks locally before opening a PR; the commands are in `.github/workflows/validate.yml`.

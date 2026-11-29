@@ -2,7 +2,7 @@
   "$schema": "https://www.schemastore.org/claude-code-plugin-manifest.json",
   "name": "coding-style",
   "description": "JavaScript/TypeScript coding style enforcement",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "author": {
     "name": "Fahad Javed",
     "email": "fahad@heyfahad.dev",

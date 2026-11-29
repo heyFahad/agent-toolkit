@@ -64,9 +64,9 @@ def discover(cwd, env):
 
 def expected_skills(plugins):
     return {
-        (f"{plugin}@{MARKETPLACE}", f"{plugin}:{link.name}")
+        (f"{plugin}@{MARKETPLACE}", f"{plugin}:{skill.parent.name}")
         for plugin in plugins
-        for link in (ROOT / "plugins" / plugin / "skills").glob("*")
+        for skill in (ROOT / "plugins" / plugin / "skills").glob("*/SKILL.md")
     }
 
 
@@ -99,9 +99,16 @@ def check_set(component, expected, actual):
 
 
 def main():
-    expected = {plugin["name"] for plugin in json.loads(
+    claude_entries = json.loads(
         (ROOT / ".claude-plugin/marketplace.json").read_text()
-    )["plugins"]}
+    )["plugins"]
+    codex_entries = json.loads((ROOT / ".agents/plugins/marketplace.json").read_text())["plugins"]
+    check_set(
+        "shared marketplace packages",
+        {(plugin["name"], plugin["source"]) for plugin in claude_entries},
+        {(plugin["name"], plugin["source"]["path"]) for plugin in codex_entries},
+    )
+    expected = {plugin["name"] for plugin in claude_entries}
     with tempfile.TemporaryDirectory(prefix="agent-toolkit-") as temp:
         workspace = Path(temp)
         codex_home = workspace / "codex"

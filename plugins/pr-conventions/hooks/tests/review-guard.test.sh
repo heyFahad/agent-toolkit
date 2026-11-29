@@ -6,7 +6,7 @@ set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 HOOK="$HERE/../review-guard.sh"
-MARK="$HERE/../../../../skills/give-pr-review/scripts/mark-preview.sh"
+MARK="$HERE/../../skills/give-pr-review/scripts/mark-preview.sh"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

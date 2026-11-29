@@ -53,7 +53,7 @@ In Claude Code, `/context` shows available skills and agents, and `/plugin` show
 
 ### Just want one skill?
 
-Every skill also lives on its own at `skills/<name>/SKILL.md`, in the flat layout that [`npx skills`](https://github.com/vercel-labs/skills) expects, so any tool it supports (Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, OpenCode) can pull a single skill without the rest of the plugin:
+Each skill lives at `plugins/<plugin>/skills/<name>/SKILL.md`. Both marketplaces use those files, and [`npx skills`](https://github.com/vercel-labs/skills) also discovers them for standalone installation in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, OpenCode, and other supported agents.
 
 ```bash
 npx skills add heyFahad/agent-toolkit --list

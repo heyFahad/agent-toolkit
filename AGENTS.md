@@ -6,7 +6,7 @@ Cross-tool standing instructions for this toolkit's projects (see `.claude-plugi
 
 The git/PR workflow, Jira lifecycle, coding style, and writing conventions distributed as skills and hooks in this repo apply by default whenever a repo has both a `main` and a `staging` branch (or an equivalent long-lived pre-prod branch). If a project's own instructions file says something different, follow the project's file instead.
 
-Most of what used to live here as prose now lives as task-triggered skills under `skills/` (see each plugin under `plugins/` for the full skill set: `git-workflow`, `package-manager-safety`, `github-tooling`, `pr-conventions`, `atlassian-workflow`, `writing-conventions`, `coding-style`, `dev-stack`) or as plugin hooks that mechanically enforce a rule rather than relying on an agent remembering it. The rules below also apply in sessions where the toolkit hooks are unavailable.
+The packages under `plugins/` contain task-triggered skills and hooks for both Claude Code and Codex. Look for a skill under `plugins/<plugin>/skills/<skill>/SKILL.md`. The rules below also apply in sessions where the toolkit hooks are unavailable.
 
 ## Mandatory rules
 

@@ -6,7 +6,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-CLEANUP="$HERE/../../../../skills/branch-cleanup/scripts/branch-cleanup.sh"
+CLEANUP="$HERE/../../skills/branch-cleanup/scripts/branch-cleanup.sh"
 
 TMP=$(mktemp -d)
 TMP=$(cd "$TMP" && pwd -P)

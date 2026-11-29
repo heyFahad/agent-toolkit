@@ -7,7 +7,7 @@
       "category": "git",
       "source": {
         "source": "local",
-        "path": "./codex-plugins/git-workflow"
+        "path": "./plugins/git-workflow"
       },
       "policy": {
         "installation": "AVAILABLE",
@@ -20,7 +20,7 @@
       "category": "tooling",
       "source": {
         "source": "local",
-        "path": "./codex-plugins/package-manager-safety"
+        "path": "./plugins/package-manager-safety"
       },
       "policy": {
         "installation": "AVAILABLE",
@@ -33,7 +33,7 @@
       "category": "github",
       "source": {
         "source": "local",
-        "path": "./codex-plugins/github-tooling"
+        "path": "./plugins/github-tooling"
       },
       "policy": {
         "installation": "AVAILABLE",
@@ -46,7 +46,7 @@
       "category": "git",
       "source": {
         "source": "local",
-        "path": "./codex-plugins/pr-conventions"
+        "path": "./plugins/pr-conventions"
       },
       "policy": {
         "installation": "AVAILABLE",
@@ -59,7 +59,7 @@
       "category": "jira",
       "source": {
         "source": "local",
-        "path": "./codex-plugins/atlassian-workflow"
+        "path": "./plugins/atlassian-workflow"
       },
       "policy": {
         "installation": "AVAILABLE",
@@ -72,7 +72,7 @@
       "category": "writing",
       "source": {
         "source": "local",
-        "path": "./codex-plugins/writing-conventions"
+        "path": "./plugins/writing-conventions"
       },
       "policy": {
         "installation": "AVAILABLE",
@@ -85,7 +85,7 @@
       "category": "coding",
       "source": {
         "source": "local",
-        "path": "./codex-plugins/coding-style"
+        "path": "./plugins/coding-style"
       },
       "policy": {
         "installation": "AVAILABLE",
@@ -98,7 +98,7 @@
       "category": "development",
       "source": {
         "source": "local",
-        "path": "./codex-plugins/dev-stack"
+        "path": "./plugins/dev-stack"
       },
       "policy": {
         "installation": "AVAILABLE",

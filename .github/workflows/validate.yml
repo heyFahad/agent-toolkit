@@ -27,33 +27,20 @@ jobs:
       - name: Validate Claude Code marketplace manifest
         run: claude plugin validate .claude-plugin/marketplace.json --strict
 
-      - name: Test safety of Codex package sync
-        run: python3 scripts/tests/test_sync_codex_packages.py
-
-      - name: Check Codex package files
-        run: python3 scripts/sync-codex-packages.py --check
-
       - name: Install Codex plugins and verify skill and hook discovery
         timeout-minutes: 3
         run: python3 scripts/check-codex-plugins.py
 
-      - name: Validate each plugin
-        # Not --strict here: every plugin with a shared skill triggers an
-        # expected, benign "symlinks were not read" warning (this repo's
-        # skills/ directory is the real content; plugins/*/skills/* are
-        # symlinks back to it on purpose - see README). --strict would turn
-        # that into a permanent false-positive failure. Real errors (a
-        # broken manifest) still fail the plain (non-strict) check below;
-        # the canonical content itself is checked --strict next.
+      - name: Validate each Claude Code plugin and its canonical skills
         run: |
           for plugin_dir in plugins/*/; do
             echo "::group::$(basename "$plugin_dir")"
             claude plugin validate "$plugin_dir"
+            if [ -d "${plugin_dir}skills" ]; then
+              claude plugin validate "${plugin_dir}skills" --strict
+            fi
             echo "::endgroup::"
           done
-
-      - name: Validate canonical skills directory
-        run: claude plugin validate skills --strict
 
       - name: Check every hook script is executable and syntactically valid
         run: |
@@ -67,7 +54,7 @@ jobs:
               echo "::error file=$script::bash syntax error"
               status=1
             fi
-          done < <(find plugins skills -name '*.sh')
+          done < <(find plugins -name '*.sh')
           exit $status
 
       - name: Run hook and skill script tests
@@ -77,7 +64,7 @@ jobs:
             echo "::group::$t"
             bash "$t" || status=1
             echo "::endgroup::"
-          done < <(find plugins skills -name '*.test.sh')
+          done < <(find plugins -name '*.test.sh')
           exit $status
 
       - name: Check hooks.json "if" patterns use valid wildcard syntax

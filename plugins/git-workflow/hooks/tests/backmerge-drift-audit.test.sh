@@ -7,7 +7,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-AUDIT="$HERE/../../../../skills/back-merge/scripts/backmerge-drift-audit.sh"
+AUDIT="$HERE/../../skills/back-merge/scripts/backmerge-drift-audit.sh"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -93,7 +93,7 @@ has "falls back to origin/HEAD for the default branch" 'between origin/main and 
 
 # The resolver's --default has its own copy of this lookup. Both must pick
 # the same branch, whether gh answers or only origin/HEAD does.
-RESOLVER="$HERE/../../../../skills/branching-pr-workflow/scripts/resolve-preprod-branch.sh"
+RESOLVER="$HERE/../../skills/branching-pr-workflow/scripts/resolve-preprod-branch.sh"
 same_default() { # name, gh's answer
   local res
   res=$(STUB_GH_DEFAULT=$2 bash "$RESOLVER" --default 2>/dev/null)
