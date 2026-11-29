@@ -48,9 +48,10 @@ pr_action() {
 OPENED=false READIED=false
 single_command() {
   # A chain or pipeline can succeed even if its PR command failed.
+  # An unquoted comment could swallow the appended marker.
   local pattern
   IFS= read -r pattern <<'REGEX'
-^([^;&|()\\"']|\\.|"([^"\\]|\\.)*"|'[^']*')+$
+^([^#;&|()\\"']|\\.|"([^"\\]|\\.)*"|'[^']*')+$
 REGEX
   [[ $1 != *$'\n'* && $1 =~ $pattern ]]
 }
@@ -62,8 +63,8 @@ if [ "${1:-}" = --codex ]; then
     single_command "$COMMAND" || exit 0
     action=$(pr_action "$COMMAND" --codex)
     [ -n "$action" ] || exit 0
-    # Keep gh's failure status and print the marker only on success.
-    updated=$(printf '(\n%s\n) && printf %s %s' "$COMMAND" "'\n%s\n'" "'$MARKER:$action'")
+    # Keep gh as a top-level command so Codex can match its prefix rules.
+    updated=$(printf '%s && printf %s %s' "$COMMAND" "'\n%s\n'" "'$MARKER:$action'")
     jq -n --arg command "$updated" '{hookSpecificOutput: {hookEventName: "PreToolUse",
       permissionDecision: "allow", updatedInput: {command: $command}}}'
     exit 0

@@ -73,11 +73,15 @@ printf '%s\n' 'https://github.com/o/r/pull/7'
 exit "${GH_FIXTURE_STATUS:-0}"
 SH
 chmod +x "$TMP/gh"
-for verb in 'pr create --draft --title "Fix (CI); & tests"' 'pr new --draft' 'stack submit --auto' 'pr ready 7'; do
+for verb in 'pr create --draft --title "Fix (CI); & tests #7"' 'pr new --draft' 'stack submit --auto' 'pr ready 7'; do
   cmd="$TMP/gh $verb"
   prepare=$(codex_hook PreToolUse "$cmd")
   check "Codex rewrites $verb" allow "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$prepare")"
   updated=$(jq -r '.hookSpecificOutput.updatedInput.command' <<<"$prepare")
+  case "$updated" in
+    "$cmd && printf "*) check "Codex keeps gh at the top level for $verb" true true ;;
+    *) check "Codex keeps gh at the top level for $verb" "$cmd && printf …" "$updated" ;;
+  esac
   expected=$CHECK_PR
   if [ "$verb" = 'pr ready 7' ]; then
     expected=$CLEANUP
@@ -90,7 +94,7 @@ for verb in 'pr create --draft --title "Fix (CI); & tests"' 'pr new --draft' 'st
   check "Codex failure preserves status for $verb" 1 "$?"
   check "Codex skips reminder on failed $verb" "" "$(codex_hook PostToolUse "$updated" "$out")"
 done
-for cmd in 'gh pr create || true' 'gh pr ready 7 &' 'gh pr ready 7 | cat' 'gh pr ready 7 --undo' \
+for cmd in 'gh pr create || true' 'gh pr ready 7 &' 'gh pr ready 7 | cat' 'gh pr ready 7 --undo' 'gh pr ready 7 # note' \
   'gh pr create --help' 'gh pr view --jq "thing; gh pr create"' 'false && gh pr ready 7'; do
   check "Codex leaves $cmd alone" "" "$(codex_hook PreToolUse "$cmd")"
 done
