@@ -28,7 +28,7 @@ check() {
 decision() {
   local out code
   out=$(jq -n --arg c "$1" --arg m "${2:-default}" '{cwd: "/", permission_mode: $m, tool_input: {command: $c}}' |
-    bash "$HOOK" 2>"$TMP/stderr")
+    bash "$HOOK" "${@:3}" 2>"$TMP/stderr")
   code=$?
   printf '%s' "$out" >"$TMP/out"
   if [ "$code" -ne 0 ]; then
@@ -90,6 +90,11 @@ for mode in bypassPermissions dontAsk; do
 done
 check "acceptEdits still asks" ask "$(decision "$ADD" acceptEdits)"
 check "auto mode still asks" ask "$(decision "$ADD" auto)"
+check "Codex denies in default mode" deny "$(decision "$ADD" default --codex)"
+check "Codex leaves unrelated labels alone" none "$(decision 'gh pr edit 12 --add-label bug' default --codex)"
+check "Codex directs the user to apply the label" true \
+  "$(jq -n --arg c "$ADD" '{tool_input: {command: $c}}' |
+    bash "$HOOK" --codex | jq -r '.hookSpecificOutput.permissionDecisionReason | contains("user must apply")')"
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

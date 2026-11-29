@@ -15,6 +15,37 @@
             "command": "\"${PLUGIN_ROOT}/hooks/verify-gate.sh\"",
             "timeout": 15,
             "statusMessage": "verify-gate"
+          },
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/hooks/label-gate.sh\" --codex",
+            "timeout": 10,
+            "statusMessage": "label-gate"
+          },
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/hooks/ready-gate.sh\"",
+            "timeout": 30,
+            "statusMessage": "ready-gate"
+          },
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/hooks/pr-chain-reminders.sh\" --codex",
+            "timeout": 10,
+            "statusMessage": "pr-chain-reminders"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/hooks/pr-chain-reminders.sh\" --codex",
+            "timeout": 10,
+            "statusMessage": "pr-chain-reminders"
           }
         ]
       }

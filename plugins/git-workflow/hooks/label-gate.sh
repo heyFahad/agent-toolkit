@@ -16,6 +16,7 @@
 # The decision is "ask": Claude Code shows the user its permission prompt,
 # also in auto mode. bypassPermissions and dontAsk would never show it, so
 # there the hook denies and hands the user the command to run themselves.
+# Codex does not support "ask", so its manifest passes --codex to always deny.
 #
 # A speed bump, not a proof: a GraphQL addLabelsToLabelable call passes label
 # IDs, not names, and isn't caught. The check-pr skill forbids it.
@@ -102,6 +103,12 @@ while IFS= read -r seg; do
   fi
 done < <(hc_segments "$COMMAND")
 [ "$HIT" = true ] || exit 0
+
+if [ "${1:-}" = --codex ]; then
+  jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+    permissionDecisionReason: "The user must apply manually-verified themselves after testing the running app. Follow check-pr and give them the label command."}}'
+  exit 0
+fi
 
 case "$MODE" in
   bypassPermissions | dontAsk)

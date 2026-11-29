@@ -84,6 +84,10 @@ def expected_hooks(plugins):
                 for hook in entry["hooks"]
                 if hook["type"] == "command"
             )
+    if "git-workflow" in plugins:
+        # Codex's post hook receives no shell exit status. Its pre hook
+        # instruments standalone PR commands to report their success.
+        hooks.add((f"git-workflow@{MARKETPLACE}", "pr-chain-reminders", "preToolUse"))
     return hooks
 
 

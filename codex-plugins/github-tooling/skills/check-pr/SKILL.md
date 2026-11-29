@@ -171,7 +171,7 @@ The approval covers the version the user tested. First check the pre-prod PR's h
    gh label create manually-verified --color 0e8a16 --description "Tested by hand on the running app" 2>/dev/null; gh pr edit <pre-prod-pr> --add-label manually-verified
    ```
 
-   `git-workflow`'s `label-gate` hook makes the user confirm this in a permission prompt. In a permission mode that can't ask (`bypassPermissions`, `dontAsk`), the hook denies it instead. Then give the user the command to run themselves, and stop.
+   In Claude Code, `git-workflow`'s `label-gate` hook asks the user to confirm in a permission prompt. In Codex, or in a Claude Code permission mode that can't prompt (`bypassPermissions`, `dontAsk`), give the approved user the command with the actual PR number and wait for them to apply the label. After they confirm, check the PR's head and base again and verify the label is present before continuing.
 2. Mark the pre-prod PR ready with `gh pr ready <pre-prod-pr>`. `git-workflow`'s `ready-gate` hook blocks it without the label.
 
 Never mark the `main` PR ready: it stays a draft until the ticket is released, so the user's list of PRs awaiting review holds only pre-prod PRs. Never get around either hook through `gh api` (a GraphQL `markPullRequestReadyForReview` or `addLabelsToLabelable` call). Tell the user which PR you marked ready.

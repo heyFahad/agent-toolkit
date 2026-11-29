@@ -20,7 +20,7 @@ Run `python3 scripts/check-codex-plugins.py` to install the checkout and verify 
 
 ## Repo layout
 
-- `AGENTS.md`: the handful of standing rules with no hook mechanism (yet) to enforce them.
+- `AGENTS.md` holds the standing rules that apply even when plugins are unavailable.
 - `skills/<name>/SKILL.md`: the real, canonical content for every skill, in the flat layout external tools expect.
 - `plugins/<name>/` holds the Claude Code manifests, skill symlinks, and shared hook scripts.
 - `codex-plugins/<name>/` holds the Codex manifests and generated runtime files. Codex installs the contents of each package directory, so its runtime files live inside that directory.
@@ -32,7 +32,7 @@ Claude Code follows the existing symlinks during plugin loading. Its validator m
 
 Claude Code reads `plugins/<name>/hooks/hooks.json`. For Codex, register command hooks in `codex-plugins/<name>/hooks/codex.json`. The sync script copies their shared scripts and support files from the Claude Code package. CI checks that each shared command hook is discovered by Codex for the same event.
 
-Check the event payload and decision when porting a hook. Codex command hooks accept `PreToolUse` denials and `PostToolUse` context. Success-only Bash reminders must check the tool result because Codex also sends `PostToolUse` on a failed command. Codex continues a tool call after an unsupported `permissionDecision: "ask"` response. For a hook that must enforce human approval, explicitly deny the action and give the user the command to run if there is no supported approval path. The Claude Code agent handlers stay in its config. [Codex hook reference](https://learn.chatgpt.com/docs/hooks)
+Check the event payload and decision when porting a hook. Codex sends `PostToolUse` for failed Bash commands and its payload omits the exit status. The PR reminders use a `PreToolUse` rewrite to emit a success marker for standalone PR commands. Codex continues a tool call after an unsupported `permissionDecision: "ask"` response, so its label gate denies the action and the `check-pr` skill guides the user through applying the label. The Claude Code agent handlers stay in its config. [Codex hook reference](https://learn.chatgpt.com/docs/hooks)
 
 ## CI
 
