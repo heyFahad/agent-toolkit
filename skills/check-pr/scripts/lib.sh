@@ -79,8 +79,9 @@ require_pr_number() {
 #   1. $AGENT_TOOLKIT_PREPROD_RESOLVER, when set (and only there)
 #   2. next to this skill, in a source checkout of the toolkit, where skills
 #      are siblings (SCRIPTS_DIR is this skill's scripts/ folder)
-#   3. the installed git-workflow plugin, from Claude Code's
-#      installed_plugins.json
+#   3. the enabled git-workflow version in the Codex cache when this skill
+#      belongs to a Codex package
+#   4. the installed git-workflow plugin from Claude Code's installed_plugins.json
 find_preprod_resolver() {
   local dir=${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
   local rel=skills/branching-pr-workflow/scripts/resolve-preprod-branch.sh
@@ -92,7 +93,18 @@ find_preprod_resolver() {
     printf '%s' "$dir/../../branching-pr-workflow/scripts/resolve-preprod-branch.sh"
     return 0
   fi
-  local installed="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json" p
+  local p
+  if [ -f "$dir/../../../.codex-plugin/plugin.json" ]; then
+    local version
+    version=$(codex plugin list --marketplace agent-toolkit --json 2>/dev/null | jq -r '
+      first(.installed[]? | select(.pluginId == "git-workflow@agent-toolkit" and .enabled == true)
+        | .version | strings | select(test("^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$"))) // empty' || true)
+    [ -n "$version" ] || return 0
+    p="${CODEX_HOME:-$HOME/.codex}/plugins/cache/agent-toolkit/git-workflow/$version/$rel"
+    [ ! -f "$p" ] || printf '%s' "$p"
+    return 0
+  fi
+  local installed="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
   [ -f "$installed" ] || return 0
   p=$(jq -r '[.plugins // {} | to_entries[] | select(.key | startswith("git-workflow@")) | .value[]?.installPath] | first // empty' "$installed" 2>/dev/null)
   [ -z "$p" ] || [ ! -f "$p/$rel" ] || printf '%s' "$p/$rel"

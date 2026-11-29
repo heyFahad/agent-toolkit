@@ -220,6 +220,34 @@ check "resolver: the sibling skill first" "$S/../../branching-pr-workflow/script
 # shellcheck disable=SC1091 # lib.sh, sourced by path
 check "resolver: none" "" \
   "$(unset AGENT_TOOLKIT_PREPROD_RESOLVER; CLAUDE_CONFIG_DIR="$TMP/empty"; . "$S/lib.sh"; find_preprod_resolver "$TMP/lonely")"
+
+# Codex installs each plugin into a separate cache directory. Use the enabled
+# version from its inventory even when a newer version is still cached.
+codex_home="$TMP/codex-home"
+codex_cache="$codex_home/plugins/cache/agent-toolkit"
+codex_skill="$codex_cache/github-tooling/2.3.3/skills/check-pr/scripts"
+resolver_path=skills/branching-pr-workflow/scripts/resolve-preprod-branch.sh
+mkdir -p "$codex_skill" "$codex_skill/../../../.codex-plugin"
+printf '{}' >"$codex_skill/../../../.codex-plugin/plugin.json"
+for version in 2.4.1 2.5.0; do
+  mkdir -p "$(dirname "$codex_cache/git-workflow/$version/$resolver_path")"
+  : >"$codex_cache/git-workflow/$version/$resolver_path"
+done
+cat >"$TMP/bin/codex" <<'EOF'
+#!/bin/bash
+[ "$*" = "plugin list --marketplace agent-toolkit --json" ] || exit 1
+cat "$FX/codex-plugins.json"
+EOF
+chmod +x "$TMP/bin/codex"
+printf '%s\n' '{"installed":[{"pluginId":"git-workflow@agent-toolkit","version":"2.4.1","enabled":true}]}' >"$FX/codex-plugins.json"
+# shellcheck disable=SC1091 # lib.sh, sourced by path
+check "resolver: active Codex version wins over cached versions and Claude" "$codex_cache/git-workflow/2.4.1/$resolver_path" \
+  "$(unset AGENT_TOOLKIT_PREPROD_RESOLVER; . "$S/lib.sh"; CODEX_HOME="$codex_home" find_preprod_resolver "$codex_skill")"
+printf '%s\n' '{"installed":[{"pluginId":"git-workflow@agent-toolkit","version":"2.4.1","enabled":false}]}' >"$FX/codex-plugins.json"
+# shellcheck disable=SC1091 # lib.sh, sourced by path
+check "resolver: disabled Codex plugin is ignored" "" \
+  "$(unset AGENT_TOOLKIT_PREPROD_RESOLVER; . "$S/lib.sh"; CODEX_HOME="$codex_home" find_preprod_resolver "$codex_skill")"
+rm -f "$TMP/bin/codex"
 unset AGENT_TOOLKIT_PREPROD_RESOLVER
 
 # --------------------------------------------------------------- review-threads
