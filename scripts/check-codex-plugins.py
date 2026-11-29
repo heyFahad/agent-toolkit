@@ -63,10 +63,13 @@ def discover(cwd, env):
 
 
 def expected_skills(plugins):
+    # Keep incomplete skill directories in the expected inventory so a
+    # missing SKILL.md is reported as a discovery failure.
     return {
-        (f"{plugin}@{MARKETPLACE}", f"{plugin}:{skill.parent.name}")
+        (f"{plugin}@{MARKETPLACE}", f"{plugin}:{skill.name}")
         for plugin in plugins
-        for skill in (ROOT / "plugins" / plugin / "skills").glob("*/SKILL.md")
+        for skill in (ROOT / "plugins" / plugin / "skills").glob("*")
+        if skill.is_dir() or skill.is_symlink()
     }
 
 
