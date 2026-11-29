@@ -1,6 +1,6 @@
 # Contributing to agent-toolkit
 
-Use Python 3 to refresh Codex packages and run the discovery check. The checks use the standalone `claude` and `codex` CLIs.
+Use Python 3 to run the Codex discovery check. The checks use the standalone `claude` and `codex` CLIs.
 
 ## Test a change locally, before pushing anywhere
 
