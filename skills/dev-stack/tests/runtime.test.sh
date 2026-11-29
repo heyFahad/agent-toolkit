@@ -2,7 +2,10 @@
 # Tests for up, status, logs, restart, down and urls, against stubbed
 # process-compose, docker and lsof (no real servers start).
 # Run: bash skills/dev-stack/tests/runtime.test.sh
+# shellcheck disable=SC2016 # Single-quoted test programs run in Bash or jq.
+# shellcheck source-path=SCRIPTDIR source=helpers.sh
 . "$(dirname "$0")/helpers.sh"
+# shellcheck source-path=SCRIPTDIR source=fixture.sh
 . "$(dirname "$0")/fixture.sh"
 
 # --- up_starts_in_order ---
@@ -331,7 +334,7 @@ ds down >/dev/null 2>&1
 # --- X3: naming an optional dependency starts it before its dependant ---
 : > "$TMP/calls.log"
 out=$(ds up connect-api naia 2>&1); code=$?
-check "naming an optional dep works (got $code: $(echo $out | cut -c1-80))" [ "$code" -eq 0 ]
+check "naming an optional dep works (got $code: $(cut -c1-80 <<<"$out"))" [ "$code" -eq 0 ]
 check "it starts before its dependant" [ "$(line_of naia)" -lt "$(line_of connect-api)" ]
 ds down >/dev/null 2>&1
 
@@ -345,7 +348,7 @@ chmod 755 "$TMP/ro"
 
 # --- X6: a leftover reclaim guard doesn't spin forever ---
 LP=$(sh -c 'echo $$')   # the pid of a process that has already exited
-mkdir -p "$DEVSTACK_STATE_DIR/lock" "$DEVSTACK_STATE_DIR/lock.reclaim" && echo $LP > "$DEVSTACK_STATE_DIR/lock/pid"
+mkdir -p "$DEVSTACK_STATE_DIR/lock" "$DEVSTACK_STATE_DIR/lock.reclaim" && echo "$LP" > "$DEVSTACK_STATE_DIR/lock/pid"
 start=$(date +%s)
 out=$(DEVSTACK_LOCK_WAIT=3 ds down 2>&1); code=$?
 check "a leftover reclaim guard times out instead of spinning (got $code in $(( $(date +%s) - start ))s)" bash -c '[ "$1" -eq 1 ] && [ "$2" -le 6 ]' _ "$code" "$(( $(date +%s) - start ))"

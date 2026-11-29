@@ -4,7 +4,10 @@
 # once per state folder and exits when the stack goes down another way.
 # Checks run every second and the quiet limit is a few seconds, through env.
 # Run: bash skills/dev-stack/tests/idle.test.sh
+# shellcheck disable=SC2016 # Single-quoted test programs run in Bash or jq.
+# shellcheck source-path=SCRIPTDIR source=helpers.sh
 . "$(dirname "$0")/helpers.sh"
+# shellcheck source-path=SCRIPTDIR source=fixture.sh
 . "$(dirname "$0")/fixture.sh"
 unset DEVSTACK_IDLE_MINUTES
 export DEVSTACK_IDLE_TICK=1 DEVSTACK_IDLE_SECONDS=3
@@ -29,7 +32,13 @@ keep_busy() {
   local n=$(( $1 * 2 ))
   while [ "$n" -gt 0 ]; do echo "$2" >> "$DEVSTACK_STATE_DIR/logs/bsa.log"; sleep 0.5; n=$((n - 1)); done
 }
-trap 'p=$(wd_pid); [ -n "$p" ] && kill "$p" 2>/dev/null; rm -rf "$TMP"' EXIT
+cleanup() {
+  local p
+  p=$(wd_pid)
+  [ -n "$p" ] && kill "$p" 2>/dev/null
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 # --- one quiet service: it stops, and the stack with it ---
 echo 3010 > "$PCS/established"   # held while status is read, so it can't stop first

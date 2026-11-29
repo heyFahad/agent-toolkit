@@ -16,7 +16,7 @@
 #   watchdog/pid   the running watchdog (a directory, so only one can claim it)
 #   watch.log      the watchdog's own output
 DS_LIB=${DS_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
-# shellcheck source=common.sh
+# shellcheck source-path=SCRIPTDIR source=common.sh
 . "$DS_LIB/common.sh"
 
 _ds_idle_dir() { echo "$(ds_state_dir)/idle"; }
@@ -259,6 +259,7 @@ _ds_idle_jq() {
 }
 
 # _ds_idle_plan <limit> <running_json> <now>: the services to stop, in order.
+# shellcheck disable=SC2016 # The variables belong to jq.
 _ds_idle_plan() { _ds_idle_jq "$1" "$2" 'order(shrink([$running[] | select(quiet(.) >= $limit)])) | .[]' "$3"; }
 
 # _ds_idle_sweep <limit> <now>: stop what's been quiet long enough as of
@@ -349,9 +350,11 @@ _ds_idle_limit_now() {
 # often than once a minute would, for one lsof call each time).
 cmd_idle_watch() {
   local dir tick limit now s
+  # shellcheck disable=SC2034 # Read by _ds_pc and _ds_alive in runtime.sh.
   DS_SOCK=$(_ds_sock) || exit $?
   dir=$(_ds_idle_dir); mkdir -p "$dir"
   _ds_idle_claim || exit 0
+  # shellcheck disable=SC2034 # Read by the _ds_exit trap in runtime.sh.
   DS_IDLE_OWNED=1
   trap _ds_exit EXIT
   trap 'exit 0' TERM INT
@@ -383,6 +386,7 @@ _ds_idle_status() {
   if ! _ds_idle_running; then echo "idle shutdown: the watchdog isn't running (the next devstack up starts it)"; return 0; fi
   running=$(_ds_idle_running_json) || return 0
   [ "$running" != "[]" ] || return 0
+  # shellcheck disable=SC2016 # The variables belong to jq.
   echo "idle stop in: $(_ds_idle_jq "$limit" "$running" '[$running[] | {s: ., l: ([left(.), 0] | max)}] | sort_by(.l, .s) | .[] | "\(.s)\t\(.l)"' \
     | while IFS=$'\t' read -r s l; do printf '%s %s, ' "$s" "$(_ds_dur "$l")"; done | sed 's/, $//')"
 }

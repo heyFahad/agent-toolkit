@@ -2,6 +2,7 @@
 # Stubbed process-compose, docker and lsof plus a fixture workspace, shared by
 # the tests that run devstack commands (no real servers start). Source it
 # after helpers.sh.
+# shellcheck disable=SC2016 # Single-quoted stub bodies run in their own shells.
 export DEVSTACK_STATE_DIR="$TMP/st"   # keep the socket path short
 PCS="$TMP/pc"; mkdir -p "$PCS/procs"; export PCS
 

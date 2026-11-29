@@ -11,7 +11,7 @@ DS_LIB=${DS_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 . "$DS_LIB/state.sh"
 # shellcheck source-path=SCRIPTDIR source=infra.sh
 . "$DS_LIB/infra.sh"
-# shellcheck source=idle.sh
+# shellcheck source-path=SCRIPTDIR source=idle.sh
 . "$DS_LIB/idle.sh"
 
 # --- process-compose plumbing ---------------------------------------------
