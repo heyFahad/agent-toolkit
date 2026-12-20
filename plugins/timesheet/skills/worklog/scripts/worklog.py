@@ -877,32 +877,28 @@ def _run(cmd):
         return ""
 
 
-def stale_review_pid(port, root):
-    """PID of an earlier `worklog.py review` of the same folder listening on `port`, else None.
+def _review_record(root):
+    return Path(root) / "out" / "review.json"
 
-    Looks the listener up with lsof and ps (macOS and Linux), so it also finds reviews
-    started by older versions of this script, which have no endpoint to ask.
+
+def stale_review(root):
+    """(pid, port) of an earlier review of this data folder that is still open, else None.
+
+    Each review records itself in out/review.json, so it is found even after a plugin update
+    moved the script. A record can outlive its process, whose pid may now be another
+    program's: lsof must show that pid listening on that port, and ps that it is a review.
     """
-    pids = _run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"]).split()
-    if len(pids) != 1 or not pids[0].isdigit() or int(pids[0]) == os.getpid():
+    try:
+        record = read_json(_review_record(root))
+        pid, port = int(record["pid"]), int(record["port"])
+    except (DataError, KeyError, TypeError, ValueError):
         return None
-    pid = pids[0]
-    args = _run(["ps", "-o", "command=", "-p", pid]).split()
-    cwd = next((line[1:] for line in _run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"]).splitlines()
-                if line.startswith("n")), None)
-    script = next((i for i, a in enumerate(args) if a.endswith("worklog.py")), None)
-    if script is None or cwd is None or "review" not in args[script + 1:]:
+    if pid == os.getpid():
         return None
-    path = (Path(cwd) / args[script]).resolve()
-    if path != Path(__file__).resolve():
+    if str(pid) not in _run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"]).split():
         return None
-    theirs = path.parent.parent
-    if "--root" in args[script + 1:]:
-        i = args.index("--root", script + 1)
-        if i + 1 >= len(args):
-            return None
-        theirs = (Path(cwd) / args[i + 1]).resolve()
-    return int(pid) if theirs == Path(root).resolve() else None
+    command = _run(["ps", "-o", "command=", "-p", str(pid)])
+    return (pid, port) if "worklog.py" in command and " review" in command else None
 
 
 def _stop(pid, port):
@@ -926,15 +922,15 @@ def _stop(pid, port):
 def open_review_server(draft_path, root, port=REVIEW_PORT, downloads=None):
     """The review server on `port`.
 
-    An earlier review of the same folder still holding `port` is stopped and replaced.
+    An earlier review of the same folder is stopped first, whichever port it is on.
     If another program holds it, the next ports are tried in order (port + 1, port + 2, ...).
     """
     if not port:
         return make_server(draft_path, root, 0, downloads)
-    pid = stale_review_pid(port, root)
-    if pid:
-        print(f"port {port}: stopping the earlier review (pid {pid})", file=sys.stderr)
-        _stop(pid, port)
+    stale = stale_review(root)
+    if stale:
+        print(f"stopping the earlier review (pid {stale[0]}, port {stale[1]})", file=sys.stderr)
+        _stop(*stale)
     for p in range(port, port + PORT_TRIES + 1):
         try:
             server = make_server(draft_path, root, p, downloads)
@@ -956,6 +952,9 @@ def cmd_review(args):
         raise SystemExit
 
     signal.signal(signal.SIGTERM, replaced)
+    record = _review_record(args.root)
+    record.parent.mkdir(exist_ok=True)
+    write_json(record, {"pid": os.getpid(), "port": server.server_address[1]})
     print(f"REVIEW_URL http://127.0.0.1:{server.server_address[1]}/", flush=True)
     try:
         while server.result is None:
@@ -964,6 +963,11 @@ def cmd_review(args):
         pass
     finally:
         server.server_close()
+        try:
+            if read_json(record).get("pid") == os.getpid():
+                record.unlink()
+        except (DataError, OSError, AttributeError):
+            pass  # already gone, or a newer review's
     print(" ".join(str(x) for x in server.result), flush=True)
     if server.copy:
         print(f"COPIED {server.copy}", flush=True)

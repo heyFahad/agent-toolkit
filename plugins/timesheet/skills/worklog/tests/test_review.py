@@ -350,5 +350,64 @@ class ReviewPort(unittest.TestCase):
             old.wait()
             old.stdout.close()
 
+
+class ReviewRecord(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="my logs ")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.root = self.tmp / "data folder"
+        (self.root / "out").mkdir(parents=True)
+        for f in ("profile.json", "teams.json"):
+            (self.root / f).write_text((FIXTURES / f).read_text())
+        (self.root / "out" / "draft.json").write_text('{"rows": []}')
+        self.record = self.root / "out" / "review.json"
+
+    def start(self, script, port):
+        import subprocess
+        p = subprocess.Popen([sys.executable, str(script), "--root", str(self.root), "review",
+                              "--port", str(port), "--downloads", ""], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p, p.stdout.readline().split()[1]
+
+    def test_review_from_another_plugin_version_is_replaced(self):
+        import shutil
+        other = self.tmp / "other version"
+        shutil.copytree(ROOT, other, ignore=shutil.ignore_patterns("__pycache__"))
+        port = _free_port()
+        old, url = self.start(other / "scripts" / "worklog.py", port)
+        self.assertEqual(json.loads(self.record.read_text()), {"pid": old.pid, "port": port})
+        _, new_url = self.start(ROOT / "scripts" / "worklog.py", port)
+        self.assertEqual(new_url, url)
+        self.assertEqual(old.wait(timeout=5), 1)
+        self.assertIn("CANCELLED replaced by a newer review", old.stdout.read())
+
+    def test_review_on_a_later_port_is_replaced_too(self):
+        old, _ = self.start(ROOT / "scripts" / "worklog.py", _free_port())
+        self.start(ROOT / "scripts" / "worklog.py", _free_port())
+        self.assertEqual(old.wait(timeout=5), 1)
+
+    def test_a_stale_record_never_stops_another_program(self):
+        import subprocess
+        other = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        for text in (json.dumps({"pid": other.pid, "port": _free_port()}), "{", "[]", '{"pid": "x"}'):
+            with self.subTest(text):
+                self.record.write_text(text)
+                self.assertIsNone(worklog.stale_review(self.root))
+        self.assertIsNone(other.poll())
+
+    def test_record_is_removed_on_exit(self):
+        p, url = self.start(ROOT / "scripts" / "worklog.py", _free_port())
+        self.assertTrue(self.record.exists())
+        req = urllib.request.Request(url + "api/cancel", b"{}", {"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5).close()
+        p.wait(timeout=5)
+        self.assertFalse(self.record.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
