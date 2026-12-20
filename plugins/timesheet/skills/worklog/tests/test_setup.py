@@ -120,6 +120,13 @@ class Check(Folder):
         self.assertEqual(worklog.check(self.root, None),
                          ["profile.json: the prefix 'ABC-' uses the team 'Nope', which isn't in teams.json"])
 
+    def test_teams_are_not_checked_for_a_portal_without_them(self):
+        p = json.loads((self.root / "profile.json").read_text(encoding="utf-8"))
+        self.write("profile.json", {**p, "ticket_prefixes": {"ABC-": "Nope"},
+                                    "columns": [c for c in p["columns"] if c["field"] != "team"]})
+        self.write("rules.json", [{"pattern": "x", "team": "Old Name"}])
+        self.assertEqual(worklog.check(self.root, None), [])
+
     def test_command_prints_ok_or_the_problems(self):
         r = self.cli("check")
         self.assertEqual((r.returncode, r.stdout), (0, "OK\n"))

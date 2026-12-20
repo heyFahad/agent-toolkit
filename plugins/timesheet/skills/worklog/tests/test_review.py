@@ -64,6 +64,26 @@ class Review(unittest.TestCase):
         with urllib.request.urlopen(self.url + "/") as r:
             self.assertIn(b"<html", r.read())
 
+    def state(self):
+        with urllib.request.urlopen(self.url + "/api/state") as r:
+            return json.loads(r.read())
+
+    def test_state_carries_the_profile_settings(self):
+        st = self.state()
+        self.assertEqual(st["limits"], {"description_chars": 500, "row_minutes_min": 5, "row_minutes_max": 120})
+        self.assertEqual(st["day_hours"], {"low": 6, "target": 8, "high": 10})
+        self.assertEqual(st["fields"], {"team": True, "tag": True})
+        self.assertEqual(list(st["teams"]), ["Acme - Development", "Other"])
+        self.assertEqual(st["tags"][0], "Architecture Design")
+        self.assertIn("Interviewing", st["tags"])
+        self.assertEqual(st["colors"], {})
+        self.assertIs(st["downloads"], False)
+
+    def test_page_holds_no_settings_of_its_own(self):
+        page = worklog.PAGE.read_text(encoding="utf-8")
+        for text in ('startsWith("Other")', "MAX_DESC = 500", "<= 120", "DAY_TARGET = 8", "short of 8h", "ver 2 hours"):
+            self.assertNotIn(text, page)
+
     def test_invalid_finalize_writes_nothing(self):
         code, body = self.post("/api/finalize", {"rows": [row(tag="Interviewing")]})
         self.assertEqual(code, 400)

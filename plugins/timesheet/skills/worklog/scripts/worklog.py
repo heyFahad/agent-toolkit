@@ -185,6 +185,11 @@ def load_teams(path):
     return {team: data["tag_lists"][key] for team, key in data["teams"].items()}
 
 
+def load_colors(path):
+    """Return {team name: {"light": "#rrggbb", "dark": "#rrggbb"}} for teams with their own colour."""
+    return read_json(path).get("colors", {})
+
+
 def load_rules(path):
     """Saved rules: [{pattern, team?, tag?, description?}], pattern a case-insensitive regex."""
     path = Path(path)
@@ -279,6 +284,8 @@ def inspect_data(root):
     rules, found = _problems_in(load_rules, root / "rules.json")
     errors += found
     warnings = []
+    if profile and "team" not in mapped(profile):
+        teams = None  # the portal has no team column, so no name can be wrong
     if profile and teams is not None:
         warnings += [f"profile.json: the prefix '{p}' uses the team '{team}', which isn't in teams.json"
                      for p, team in profile["ticket_prefixes"].items() if team not in teams]
@@ -764,7 +771,8 @@ def make_server(draft_path, root, port=0, downloads=None):
 
     root = Path(root)
     profile = load_profile(root / "profile.json")
-    teams = load_teams(root / "teams.json")
+    teams, colors = load_teams(root / "teams.json"), load_colors(root / "teams.json")
+    fields = mapped(profile)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -792,6 +800,12 @@ def make_server(draft_path, root, port=0, downloads=None):
                     "rows": draft["rows"],
                     "feedback": draft.get("feedback", ""),
                     "teams": teams,
+                    "tags": all_tags(teams),
+                    "colors": colors,
+                    "limits": profile["limits"],
+                    "day_hours": profile["day_hours"],
+                    "fields": {"team": "team" in fields, "tag": "tag" in fields},
+                    "downloads": bool(downloads),
                     "exported_dates": {k: _sum_hours(v) for k, v in sorted(by_date.items())},
                     "done": server.result is not None})
             self._send(404, {"error": "not found"})
@@ -945,7 +959,10 @@ def open_review_server(draft_path, root, port=REVIEW_PORT, downloads=None):
 def cmd_review(args):
     import signal
     require_usable(args.root)
-    server = open_review_server(args.draft, args.root, args.port, args.downloads or None)
+    downloads = args.downloads
+    if downloads is None:
+        downloads = load_profile(args.root / "profile.json")["downloads"]
+    server = open_review_server(args.draft, args.root, args.port, downloads or None)
 
     def replaced(*_):  # a newer review of this folder took over the port
         server.result = ("CANCELLED", "replaced by a newer review")
@@ -1041,9 +1058,9 @@ def main(argv=None):
     r.add_argument("--port", type=int, default=REVIEW_PORT,
                    help=f"default {REVIEW_PORT}; replaces an earlier review of this folder there, "
                         "else tries the next ports")
-    r.add_argument("--downloads", default="~/Downloads",
+    r.add_argument("--downloads",
                    help=f"also put the export here as {DOWNLOAD_NAME}, replacing the last one "
-                        "('' to skip)")
+                        "(default: the profile's downloads; '' to skip)")
     r.set_defaults(func=cmd_review)
     args = p.parse_args(argv)
     args.root = data_root(args.root)

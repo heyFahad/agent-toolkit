@@ -22,7 +22,8 @@
     --accent: #0d6870; --accent-ink: #ffffff; --focus: #1b8f99;
     --warn: #9a5b00; --warn-bg: #fff4df; --err: #bc4c00; --err-bg: #fff1e5;
     --ok: #0969da; --ok-bg: #ddf4ff;
-    --team-1: #2f45b8; --team-2: #d9709f; --team-none: #9aa4b1;
+    --team-1: #2f45b8; --team-2: #d9709f; --team-3: #2f8b4b; --team-4: #a352d5;
+    --team-5: #c39f30; --team-6: #89a0e6; --team-none: #9aa4b1;
     --shadow: 0 1px 0 rgba(22, 32, 42, .04), 0 6px 18px -10px rgba(22, 32, 42, .25);
   }
   :root[data-theme="dark"] {
@@ -32,7 +33,8 @@
     --accent: #4dbdc6; --accent-ink: #062327; --focus: #6fd3db;
     --warn: #f1b65b; --warn-bg: #2d2412; --err: #f0883e; --err-bg: #33200f;
     --ok: #58a6ff; --ok-bg: #0f2236;
-    --team-1: #7f8ef7; --team-2: #bf4f7f; --team-none: #6b7684;
+    --team-1: #7f8ef7; --team-2: #bf4f7f; --team-3: #476e04; --team-4: #7c3fa3;
+    --team-5: #a49743; --team-6: #105fd9; --team-none: #6b7684;
     --shadow: 0 1px 0 rgba(0, 0, 0, .3), 0 10px 24px -12px rgba(0, 0, 0, .6);
   }
   @media (prefers-color-scheme: dark) {
@@ -43,7 +45,8 @@
       --accent: #4dbdc6; --accent-ink: #062327; --focus: #6fd3db;
       --warn: #f1b65b; --warn-bg: #2d2412; --err: #f0883e; --err-bg: #33200f;
       --ok: #58a6ff; --ok-bg: #0f2236;
-      --team-1: #7f8ef7; --team-2: #bf4f7f; --team-none: #6b7684;
+      --team-1: #7f8ef7; --team-2: #bf4f7f; --team-3: #476e04; --team-4: #7c3fa3;
+      --team-5: #a49743; --team-6: #105fd9; --team-none: #6b7684;
       --shadow: 0 1px 0 rgba(0, 0, 0, .3), 0 10px 24px -12px rgba(0, 0, 0, .6);
     }
   }
@@ -302,6 +305,13 @@
                   text-underline-offset: 3px; }
   #status .ready { color: var(--ok); }
 
+  /* A portal without a team or tag column: the description takes the free space. */
+  @media (min-width: 941px) {
+    .no-team .row, .no-tag .row { grid-template-columns: 76px minmax(0, 1fr) 190px 34px; }
+    .no-team.no-tag .row { grid-template-columns: 76px minmax(0, 1fr) 34px; }
+    .no-team .meta, .no-tag .meta { grid-column: 2 / 4; }
+    .no-team.no-tag .meta { grid-column: 2 / 3; }
+  }
   @media (max-width: 900px) {
     #status { flex-basis: 100%; }
     .bar .spacer { display: none; }
@@ -315,7 +325,11 @@
     .row .del-cell { grid-column: 4; grid-row: 1; }
     .meta { grid-column: 2 / 4; }
   }
+  @media (min-width: 601px) and (max-width: 940px) {
+    .no-tag .row .team-cell, .no-team .row .tag-cell { grid-column: 2 / 4; }
+  }
   @media (max-width: 600px) {
+    .no-team .row .tag-cell { grid-row: 2; }
     main { padding: 20px 12px 200px; }
     .row { grid-template-columns: 70px minmax(0, 1fr) 34px; padding: 12px 10px 12px 8px; }
     .row .desc-cell { grid-column: 2; }
@@ -390,16 +404,17 @@
 </div>
 
 <script>
-let state = { rows: [], teams: {}, exported_dates: {}, feedback: "" };
+// `limits`, `day_hours`, `fields` and `colors` come from the person's own settings, so nothing
+// here assumes a company or a portal.
+let state = { rows: [], teams: {}, tags: [], exported_dates: {}, feedback: "", colors: {}, downloads: false,
+              fields: { team: true, tag: true }, limits: {}, day_hours: { low: 6, target: 8, high: 10 } };
 let closed = false;
 let dirty = false;
 let openDays = null;    // the days shown expanded, kept in step with each <details>
 let oneDay = true;      // days share a <details name>, so the browser keeps one open
-const LONG = "over 2 hours: split it into smaller tasks";
 const $ = (id) => document.getElementById(id);
 const HOURS = /^\d{2}:[0-5]\d$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_DESC = 500;  // the portal's limit
 
 // Every animation's timing, in one place so they stay alike. Awaited animations use
 // .finished.catch(): a cancelled one (its element rebuilt) just ends instead of throwing. Durations in ms. The CSS
@@ -428,13 +443,17 @@ Object.entries({ "--motion-pop": `${MOTION.pop}ms ${MOTION.fadeEase}`,
                  "--motion-flash": `${MOTION.flash}ms ${MOTION.fadeEase}`,
                  "--motion-msg-fade": `${MOTION.msgFade}ms` })
   .forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
-// A working day is about 8 hours (40 a week over 5 days). Days outside 6–10 hours are
-// flagged in amber, not red: they can be right (a half day, a late release), so they only
+// Days outside the profile's day_hours (6–10 by default, aiming for 8) are flagged in amber, not red: they can be right (a half day, a late release), so they only
 // ask for a second look. Hours already exported for the day count too.
-const DAY_TARGET = 8 * 60, DAY_LOW = 6 * 60, DAY_HIGH = 10 * 60;
+const dayMins = (key) => state.day_hours[key] * 60;
 
 const toMin = (h) => (HOURS.test(h || "") ? +h.slice(0, 2) * 60 + +h.slice(3) : 0);
 const fmtLong = (m) => (m >= 60 ? `${Math.floor(m / 60)}h` + (m % 60 ? ` ${m % 60}m` : "") : `${m}m`);
+// The script's warning for a row that is too long (worklog.py _duration): the page shows its own.
+const longText = () => {
+  const m = state.limits.row_minutes_max;
+  return `over ${m % 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? "s" : ""}`}: split it into smaller tasks`;
+};
 const fmt = (m) => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
 
 // ---------- theme ----------
@@ -450,19 +469,27 @@ setTheme(savedTheme());
 
 // ---------- helpers ----------
 // A day's logged minutes per team, from each row's hours (so overlapping rows each count,
-// and the teams add up to the day total). Client teams first, then Other, then no team.
+// and the teams add up to the day total). In the order of teams.json, then no team.
 function teamTotals(idx) {
   const m = new Map();
   idx.forEach((i) => { const t = state.rows[i].team || ""; m.set(t, (m.get(t) || 0) + toMin(state.rows[i].hours)); });
-  const rank = (t) => (!t ? 2 : t.startsWith("Other") ? 1 : 0);
+  const order = Object.keys(state.teams);
+  const rank = (t) => (!t ? order.length + 1 : order.includes(t) ? order.indexOf(t) : order.length);
   return [...m].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
 }
-const teamName = (t) => (t ? t.split(" - ")[0] : "No team yet");
+// "Acme - Development" reads as "Acme", unless another team would too.
+function teamName(team) {
+  if (!team) return "No team yet";
+  const short = (t) => t.split(" - ")[0];
+  return Object.keys(state.teams).some((t) => t !== team && short(t) === short(team)) ? team : short(team);
+}
 const byDay = (a, b) => (!a ? 1 : !b ? -1 : a.localeCompare(b));  // dates in order, no date last
+const TEAM_COLORS = 6;  // --team-1 to --team-6; a seventh team starts again, told apart by its name
 function teamColor(team) {
-  if (!team) return "var(--team-none)";
-  if (team.startsWith("Other")) return "var(--team-2)";
-  return "var(--team-1)";
+  if (!state.fields.team) return "var(--team-1)";
+  const own = state.colors[team], at = Object.keys(state.teams).indexOf(team);
+  if (own) return `light-dark(${own.light}, ${own.dark})`;
+  return at < 0 ? "var(--team-none)" : `var(--team-${(at % TEAM_COLORS) + 1})`;
 }
 
 // "10:30–11:48, 12:08–1:10" → [[630, 708], [728, 790]]. Read as the script reads them
@@ -527,14 +554,17 @@ function fitSpan(r, mins, before) {
   }
 }
 
+// A row's allowed tags: its team's, or every team's when the portal has no team column.
+const tagsFor = (r) => (state.fields.team ? state.teams[r.team] || [] : state.tags);
+
 function rowErrors(r) {
   const e = {};
   if (!DATE.test(r.date || "")) e.date = 1;
   if (!HOURS.test(r.hours || "") || r.hours === "00:00") e.hours = 1;
-  if (!state.teams[r.team]) e.team = 1;
-  else if (!state.teams[r.team].includes(r.tag)) e.tag = 1;
+  if (state.fields.team && !state.teams[r.team]) e.team = 1;
+  else if (state.fields.tag && !tagsFor(r).includes(r.tag)) e.tag = 1;
   const desc = (r.description || "").trim();
-  if (!desc || desc.length > MAX_DESC || /[\r\n]/.test(desc)) e.description = 1;
+  if (!desc || desc.length > (state.limits.description_chars ?? Infinity) || /[\r\n]/.test(desc)) e.description = 1;
   return e;
 }
 
@@ -786,7 +816,7 @@ function buildRow(r, i) {
       r[key] = v;
       dirty = true;
       if (key !== "team") return refresh();
-      if (!(state.teams[r.team] || []).includes(r.tag)) r.tag = "";
+      if (!tagsFor(r).includes(r.tag)) r.tag = "";
       render({ flash: r });  // the tag options and the row colour depend on the team
     });
     input.disabled = closed;
@@ -811,9 +841,9 @@ function buildRow(r, i) {
     title: r.notesSpan ? `Moved to match the hours. Your notes said ${r.notesSpan}.` : "Time from your notes" }));
   meta.append(date);
   if (r.calendar) meta.append(el("span", { className: "badge", textContent: "Google Calendar" }));
-  (r.warnings || []).filter((w) => w !== LONG)
+  (r.warnings || []).filter((w) => w !== longText())
     .forEach((w) => meta.append(el("span", { className: "warn", textContent: "⚠ " + w })));
-  meta.append(el("span", { className: "warn long", textContent: "⚠ Over 2 hours: split it into smaller tasks", hidden: true }));
+  meta.append(el("span", { className: "warn long", textContent: "⚠ " + longText().replace("over", "Over"), hidden: true }));
   const note = bind(el("input", { className: "note", value: r.note || "", placeholder: "Note for Claude…" }), "note");
   note.setAttribute("aria-label", "Note for Claude");
   meta.append(note);
@@ -841,8 +871,9 @@ function buildRow(r, i) {
   const row = el("div", { className: "row" }, [
     el("div", {}, [hoursBox]),
     el("div", { className: "desc-cell" }, [desc, el("div", { className: "chars", ariaLive: "polite" })]),
-    el("div", { className: "team-cell" }, [dropdown("team", Object.keys(state.teams), "Team…")]),
-    el("div", { className: "tag-cell" }, [dropdown("tag", state.teams[r.team] || [], r.team ? "Tag…" : "Pick a team first")]),
+    ...(state.fields.team ? [el("div", { className: "team-cell" }, [dropdown("team", Object.keys(state.teams), "Team…")])] : []),
+    ...(state.fields.tag ? [el("div", { className: "tag-cell" },
+      [dropdown("tag", tagsFor(r), r.team || !state.fields.team ? "Tag…" : "Pick a team first")])] : []),
     el("div", { className: "del-cell" }, [del]),
     meta,
   ]);
@@ -1310,7 +1341,7 @@ function drawTimeline(box, idx) {
   box.replaceChildren(track, ticks);
   // Which colour is which team, for the teams this day has.
   const legend = box.parentElement.querySelector(".legend");
-  if (legend) {
+  if (legend && state.fields.team) {
     legend.replaceChildren(...teamTotals(idx).map(([t, mins]) => el("span", {}, [
       el("i", { style: `--c:${teamColor(t)}` }), document.createTextNode(teamName(t)), el("b", { textContent: fmtLong(mins) }),
     ])));
@@ -1320,7 +1351,7 @@ function drawTimeline(box, idx) {
 // The heading's team split. Segments are kept per team, so a change in hours eases their
 // widths instead of redrawing them. A day of one team is one full bar; no hours, no bar.
 function drawSplit(bar, idx, mins) {
-  const teams = teamTotals(idx).filter(([, m]) => m > 0);
+  const teams = state.fields.team ? teamTotals(idx).filter(([, m]) => m > 0) : [];
   const text = teams.map(([t, m]) => `${teamName(t)} ${fmtLong(m)} (${Math.round((m / mins) * 100)}%)`).join("\n");
   if (!teams.length) { bar.replaceChildren(); bar.removeAttribute("aria-label"); delete bar.dataset.tip; return; }
   const old = new Map([...bar.children].map((x) => [x.dataset.team, x]));
@@ -1350,17 +1381,19 @@ async function focusRow(i) {
 
 function refresh() {
   // Highlight problems without rebuilding inputs, so focus stays put while typing.
+  const max = state.limits.description_chars, longest = state.limits.row_minutes_max;
   document.querySelectorAll(".row").forEach((row) => {
     const r = state.rows[+row.dataset.i];
     const errs = rowErrors(r);
     row.querySelectorAll("[data-key]").forEach((n) => n.classList.toggle("bad", !!errs[n.dataset.key]));
-    row.querySelector(".long").hidden = r.calendar || toMin(r.hours) <= 120;
+    row.querySelector(".long").hidden = r.calendar || !longest || toMin(r.hours) <= longest;
     const n = (r.description || "").trim().length, chars = row.querySelector(".chars");
-    chars.textContent = `${n}/${MAX_DESC}`;
+    if (!max) return;
+    chars.textContent = `${n}/${max}`;
     const desc = row.querySelector(".desc");
-    desc.dataset.tip = n > MAX_DESC ? `${n - MAX_DESC} characters over the portal's limit of ${MAX_DESC}` : "";
-    desc.setAttribute("aria-description", `${n} of ${MAX_DESC} characters`);
-    chars.className = "chars" + (n > MAX_DESC ? " over" : n > MAX_DESC - 50 ? " near" : "");
+    desc.dataset.tip = n > max ? `${n - max} characters over your portal's limit of ${max}` : "";
+    desc.setAttribute("aria-description", `${n} of ${max} characters`);
+    chars.className = "chars" + (n > max ? " over" : n > max - 50 ? " near" : "");
   });
   let total = 0;
   document.querySelectorAll("details.day").forEach((sec) => {
@@ -1375,14 +1408,14 @@ function refresh() {
     st.className = "daystate " + (bad ? "attn-day" : "ok-day");
     const prev = state.exported_dates[sec.dataset.date];
     const day = mins + toMin(prev);
-    const low = day > 0 && day < DAY_LOW, high = day > DAY_HIGH;
-    const gap = fmtLong(Math.abs(day - DAY_TARGET));
+    const low = day > 0 && day < dayMins("low"), high = day > dayMins("high");
+    const gap = fmtLong(Math.abs(day - dayMins("target")));
     const note = sec.querySelector(".day-note");
-    note.textContent = low ? `${gap} short of 8h` : high ? `${gap} over 8h` : "logged this day";
+    note.textContent = low ? `${gap} short of ${fmtLong(dayMins("target"))}` : high ? `${gap} over ${fmtLong(dayMins("target"))}` : "logged this day";
     note.classList.toggle("off", low || high);
     t.classList.toggle("off", low || high);
-    t.title = low ? `Under 6 hours${prev ? `, with the ${prev} already exported` : ""}: is anything missing?`
-      : high ? "Over 10 hours: check for overlapping rows counted twice" : "";
+    t.title = low ? `Under ${fmtLong(dayMins("low"))}${prev ? `, with the ${prev} already exported` : ""}: is anything missing?`
+      : high ? `Over ${fmtLong(dayMins("high"))}: check for overlapping rows counted twice` : "";
     sec.querySelector(".exported").textContent = prev ? `${prev} was already exported for this day` : "";
     sec.querySelector(".rowcount").textContent = `${idx.length} row${idx.length === 1 ? "" : "s"}`;
     drawSplit(sec.querySelector(".day-split"), idx, mins);
@@ -1415,7 +1448,7 @@ function refresh() {
   const hasFeedback = !!(state.feedback || "").trim();
   const tips = closed ? {} : {
     finalize: invalid.length ? `Fix the ${rows(invalid.length)} that need attention first`
-      : n ? `Export all ${rows(n)} to a CSV in out/ and to Downloads as work-logs.csv, ready for the portal. They're added to exported.csv, so they're never exported twice.`
+      : n ? `Export all ${rows(n)} to a CSV${state.downloads ? ", with a copy named work-logs.csv in your downloads folder" : " in your data folder"}, ready for your portal. They're added to exported.csv, so they're never exported twice.`
       : "Add a row first",
     save: dirty ? "Write your edits and notes to the draft without exporting. You can come back to it later."
       : "Nothing to save: no changes since the last save",
@@ -1673,13 +1706,13 @@ $("finalize").onclick = async () => {
     closed = true;
     dirty = false;
     show("ok", `Exported ${data.count} rows to ${data.path}` + (data.copy
-      ? `\nA copy is in ${data.copy}, replacing the last one: drag it into the portal.`
-      : "\nImport that file in the portal.") + "\nThe review server has stopped.");
+      ? `\nA copy is in ${data.copy}, replacing the last one: drag it into your portal.`
+      : "\nImport that file in your portal.") + "\nThe review server has stopped.");
     offerClose();
   } catch (e) {
     closed = true;
     show("err", "Lost contact with the review server. The export may or may not have happened:\n" +
-         "check the out/ folder and exported.csv before running /worklog again.");
+         "check out/ and exported.csv in your data folder before running the worklog skill again.");
   }
   render();
 };
@@ -1720,6 +1753,8 @@ window.addEventListener("beforeunload", (e) => { if (dirty) e.preventDefault(); 
 
 (async () => {
   state = await (await fetch("/api/state")).json();
+  document.body.classList.toggle("no-team", !state.fields.team);
+  document.body.classList.toggle("no-tag", !state.fields.tag);
   const dates = state.rows.map((r) => r.date).filter((d) => DATE.test(d || "")).sort();
   if (dates.length) {
     const f = (d, o) => new Date(d + "T12:00:00").toLocaleDateString(undefined, o);
