@@ -155,9 +155,33 @@ def mapped(profile):
     return {c["field"] for c in profile["columns"] if "field" in c}
 
 
+def teams_problems(data):
+    if not isinstance(data, dict) or not isinstance(data.get("tag_lists"), dict) \
+            or not isinstance(data.get("teams"), dict):
+        return ["needs tag_lists and teams, each an object"]
+    lists, teams, colors = data["tag_lists"], data["teams"], data.get("colors", {})
+    problems = [f"the tag list '{name}' must be a list of tags" for name, tags in lists.items()
+                if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)]
+    problems += [f"team '{team}' uses the tag list '{name}', which isn't there"
+                 for team, name in teams.items() if not isinstance(name, str) or name not in lists]
+    if not isinstance(colors, dict):
+        return problems + ["colors must map each team to a light and a dark colour"]
+    for team, c in colors.items():
+        if team not in teams:
+            problems.append(f"there is a colour for '{team}', which isn't a team")
+        elif not isinstance(c, dict) or not all(
+                re.fullmatch(r"#[0-9a-fA-F]{6}", str(c.get(k))) for k in ("light", "dark")):
+            problems.append(f"the colour for '{team}' needs light and dark as #rrggbb")
+    return problems
+
+
 def load_teams(path):
-    """Return {team name: [allowed tags]}."""
+    """Return {team name: [allowed tags]}, in the file's order."""
+    path = Path(path)
     data = read_json(path)
+    problems = teams_problems(data)
+    if problems:
+        raise DataError([f"{path.name}: {p}" for p in problems])
     return {team: data["tag_lists"][key] for team, key in data["teams"].items()}
 
 
@@ -202,6 +226,118 @@ def load_ledger(path):
         return []
     with path.open(newline="", encoding="utf-8-sig") as f:
         return list(csv.DictReader(f))
+
+
+# ---------- setup ----------
+
+SHARED_FILES = ("profile.json", "teams.json", "logging-rules.md")  # all that a shared folder passes on
+
+
+def init(root, source):
+    """Create the data folder from the starter files, or from a shared profile folder.
+
+    Only SHARED_FILES are copied, never someone's contacts, saved choices or exports, and a
+    file that exists is left alone. Returns one CREATED or KEPT line per file.
+    """
+    root = Path(root)
+    if source is not None:
+        source = Path(source).expanduser()
+        load_profile(source / "profile.json")
+        if (source / "teams.json").exists():
+            load_teams(source / "teams.json")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)  # it will hold other people's emails
+    (root / "out").mkdir(exist_ok=True)
+    lines = []
+    for name in SHARED_FILES:
+        dest = root / name
+        if dest.exists():
+            lines.append(f"KEPT {dest}")
+            continue
+        shared = source / name if source is not None else None
+        shutil.copyfile(shared if shared and shared.exists() else STARTER / name, dest)
+        lines.append(f"CREATED {dest}")
+    return lines
+
+
+def _problems_in(load, path):
+    try:
+        return load(path), []
+    except DataError as e:
+        return None, e.problems
+
+
+def inspect_data(root):
+    """(errors, warnings) in the data files. Errors would break a draft or an export."""
+    root = Path(root)
+    profile, errors = _problems_in(load_profile, root / "profile.json")
+    data, found = _problems_in(read_json, root / "teams.json")
+    if not found:
+        found = [f"teams.json: {p}" for p in teams_problems(data)]
+    errors += found
+    # The names alone, so a mistake elsewhere in the file doesn't hide what uses them.
+    teams = data["teams"] if isinstance(data, dict) and isinstance(data.get("teams"), dict) else None
+    rules, found = _problems_in(load_rules, root / "rules.json")
+    errors += found
+    warnings = []
+    if profile and teams is not None:
+        warnings += [f"profile.json: the prefix '{p}' uses the team '{team}', which isn't in teams.json"
+                     for p, team in profile["ticket_prefixes"].items() if team not in teams]
+    if not isinstance(rules, (list, type(None))):
+        errors.append("rules.json: must be a list of rules")
+        rules = None
+    for n, rule in enumerate(rules or [], 1):
+        try:
+            re.compile(rule["pattern"])
+        except (re.error, KeyError, TypeError):
+            errors.append(f"rules.json: rule {n} has a pattern that can't be read")
+            continue
+        if teams is not None and rule.get("team") and rule["team"] not in teams:
+            warnings.append(f"rules.json: rule {n} uses the team '{rule['team']}', which isn't in teams.json")
+    if (root / "people.json").exists():
+        people, found = _problems_in(read_json, root / "people.json")
+        warnings += found
+        if people is not None and not isinstance(people, dict):
+            warnings.append("people.json: must map each name to an email")
+            people = None
+        warnings += [f"people.json: '{name}' needs an email or ambiguous" for name, p in (people or {}).items()
+                     if not isinstance(p, dict) or not (p.get("email") or p.get("ambiguous"))]
+    return errors, warnings
+
+
+def sample_problems(profile, sample):
+    """How a CSV that the portal accepts differs from the profile's columns."""
+    sample = Path(sample)
+    try:
+        with sample.open(newline="", encoding="utf-8-sig", errors="replace") as f:
+            theirs = [h.strip() for h in next(csv.reader(f), [])]
+    except OSError as e:
+        raise DataError(f"can't read {sample}: {e.strerror}")
+    if not any(theirs):
+        return [f"{sample.name} has no header row"]
+    ours = [c["header"] for c in profile["columns"]]
+    problems = [f"'{h}' has no column in profile.json" for h in theirs if h not in ours]
+    problems += [f"'{h}' isn't in the sample" for h in ours if h not in theirs]
+    if not problems and theirs != ours:
+        problems.append(f"the columns are in another order: the sample has {', '.join(theirs)}")
+    return problems
+
+
+def check(root, sample):
+    """Everything to fix in the data folder, and in how it matches a sample CSV."""
+    errors, warnings = inspect_data(root)
+    problems = errors + warnings
+    if sample is not None and not errors:
+        problems += sample_problems(load_profile(Path(root) / "profile.json"), sample)
+    return problems
+
+
+def require_usable(root):
+    """Stop before a draft or export that the data files would break; print lesser problems."""
+    errors, warnings = inspect_data(root)
+    if errors:
+        raise DataError(errors)
+    for w in warnings:
+        print(w, file=sys.stderr)
 
 
 # ---------- time math ----------
@@ -812,6 +948,7 @@ def open_review_server(draft_path, root, port=REVIEW_PORT, downloads=None):
 
 def cmd_review(args):
     import signal
+    require_usable(args.root)
     server = open_review_server(args.draft, args.root, args.port, args.downloads or None)
 
     def replaced(*_):  # a newer review of this folder took over the port
@@ -843,6 +980,7 @@ def _print_rows(rows):
 
 def cmd_compute(args):
     root = args.root
+    require_usable(root)
     profile = load_profile(root / "profile.json")
     teams = load_teams(root / "teams.json")
     rows = compute(read_json(args.tasks), load_rules(root / "rules.json"), profile)
@@ -856,6 +994,16 @@ def cmd_compute(args):
     print(f"{len(new)} rows drafted, {len(rows) - len(new)} already exported → {args.output}")
 
 
+def cmd_init(args):
+    print("\n".join(init(args.root, args.source)))
+
+
+def cmd_check(args):
+    problems = check(args.root, args.sample)
+    print("\n".join(problems) or "OK")
+    return 1 if problems else 0
+
+
 def cmd_sessions(args):
     print(json.dumps(sessions(args.start, args.end, args.projects, args.exclude,
                               args.max_prompts), indent=2))
@@ -866,6 +1014,12 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", help="your data folder (default: $WORKLOG_HOME, else ~/.worklog)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    i = sub.add_parser("init", help="create your data folder; never overwrites a file")
+    i.add_argument("--from", dest="source", metavar="FOLDER", help="start from a shared profile folder")
+    i.set_defaults(func=cmd_init)
+    k = sub.add_parser("check", help="say what to fix in your data files")
+    k.add_argument("--sample", metavar="FILE", help="also compare the columns with a CSV your portal accepts")
+    k.set_defaults(func=cmd_check)
     c = sub.add_parser("compute", help="tasks JSON → draft rows")
     c.add_argument("tasks")
     c.add_argument("-o", "--output", help="default: out/draft.json in your data folder")
