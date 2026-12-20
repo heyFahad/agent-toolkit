@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "columns": [
+    {
+      "header": "Date",
+      "field": "date",
+      "format": "%Y-%m-%d"
+    },
+    {
+      "header": "Hours",
+      "field": "hours",
+      "format": "HH:MM"
+    },
+    {
+      "header": "Description",
+      "field": "description"
+    },
+    {
+      "header": "Team",
+      "field": "team"
+    },
+    {
+      "header": "Tag",
+      "field": "tag"
+    }
+  ],
+  "limits": {
+    "description_chars": 500,
+    "row_minutes_min": 5,
+    "row_minutes_max": 120
+  },
+  "day_hours": {
+    "low": 6,
+    "target": 8,
+    "high": 10
+  },
+  "ticket_prefixes": {},
+  "personal_folders": [],
+  "downloads": "~/Downloads"
+}

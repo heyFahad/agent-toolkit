@@ -10,8 +10,8 @@ from datetime import date as Date
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
-ROOT = SKILL_DIR
 PAGE = SKILL_DIR / "assets" / "review.html"
+STARTER = SKILL_DIR / "assets" / "starter"
 CSV_FIELDS = ["Date", "Hours", "Tag", "Description", "Team"]
 LEDGER_FIELDS = CSV_FIELDS + ["ExportedAt"]
 ROW_TO_CSV = {"date": "Date", "hours": "Hours", "tag": "Tag",
@@ -23,16 +23,152 @@ MIN_MINUTES = 5  # shorter rows are merged into a related one (the user's smalle
 
 # ---------- data ----------
 
+class DataError(Exception):
+    """A data file that can't be used. `problems` has one sentence per thing to fix."""
+
+    def __init__(self, problems):
+        self.problems = [problems] if isinstance(problems, str) else list(problems)
+        super().__init__("; ".join(self.problems))
+
+
+def data_root(arg=None):
+    """The folder with this person's data: --root, else $WORKLOG_HOME, else ~/.worklog."""
+    folder = arg or os.environ.get("WORKLOG_HOME") or "~/.worklog"
+    return Path(os.path.abspath(Path(folder).expanduser()))
+
+
+def read_json(path):
+    path = Path(path)
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise DataError(f"{path.name} line {e.lineno}: {e.msg}")
+    except UnicodeDecodeError:
+        raise DataError(f"{path.name} isn't UTF-8 text")
+    except OSError as e:
+        raise DataError(f"can't read {path}: {e.strerror}")
+
+
+def write_json(path, data):
+    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+FIELDS = ("date", "hours", "description", "team", "tag")
+REQUIRED_FIELDS = ("date", "hours", "description")
+HOUR_FORMATS = ("HH:MM", "decimal")
+LIMITS = ("description_chars", "row_minutes_min", "row_minutes_max")
+
+
+def _whole(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _full_date(fmt):
+    """True when a date written with `fmt` still says its day, month and year."""
+    if not isinstance(fmt, str):
+        return False
+    texts = {Date(*d).strftime(fmt) for d in ((2026, 12, 15), (2025, 12, 15), (2026, 11, 15), (2026, 12, 14))}
+    return len(texts) == 4
+
+
+def _column_problems(columns):
+    if not isinstance(columns, list) or not columns or not all(isinstance(c, dict) for c in columns):
+        return ["columns must be a list with one entry per CSV column"]
+    problems, headers, fields = [], [], []
+    for n, c in enumerate(columns, 1):
+        header = c.get("header")
+        if not isinstance(header, str) or not header.strip():
+            problems.append(f"column {n} needs a header")
+            continue
+        if header in headers:
+            problems.append(f"more than one column is headed '{header}'")
+        headers.append(header)
+        if ("field" in c) == ("value" in c):
+            problems.append(f"column '{header}' needs either field or value, not both")
+            continue
+        if "value" in c:
+            if not isinstance(c["value"], str):
+                problems.append(f"column '{header}': value must be text")
+            continue
+        field = c["field"]
+        if field not in FIELDS:
+            problems.append(f"column '{header}': unknown field '{field}' (use {', '.join(FIELDS)})")
+            continue
+        fields.append(field)
+        if field == "hours" and c.get("format", "HH:MM") not in HOUR_FORMATS:
+            problems.append(f"column '{header}': hours format must be HH:MM or decimal")
+        if field == "date" and not _full_date(c.get("format", "%Y-%m-%d")):
+            problems.append(f"column '{header}': the date format must show the day, month and year")
+    return problems + [f"no column holds the {f}" for f in REQUIRED_FIELDS if f not in fields]
+
+
+def profile_problems(data):
+    """What is wrong with a profile, one sentence each; empty when it can be used."""
+    if not isinstance(data, dict):
+        return ["the profile must be a JSON object"]
+    problems = [f"unknown setting '{k}'" for k in data if k not in (
+        "version", "columns", "limits", "day_hours", "ticket_prefixes", "personal_folders", "downloads")]
+    if data.get("version") != 1:
+        problems.append("version must be 1")
+    problems += _column_problems(data.get("columns"))
+
+    limits = data.get("limits", {})
+    if not isinstance(limits, dict):
+        problems.append("limits must be an object")
+    else:
+        problems += [f"unknown limit '{k}'" for k in limits if k not in LIMITS]
+        bad = [k for k in LIMITS if limits.get(k) is not None and not _whole(limits[k])]
+        problems += [f"{k} must be a whole number above 0, or null" for k in bad]
+        low, high = limits.get("row_minutes_min"), limits.get("row_minutes_max")
+        if not bad and low and high and low > high:
+            problems.append("row_minutes_min is larger than row_minutes_max")
+
+    if "day_hours" in data:
+        d = data["day_hours"]
+        hours = [d.get(k) for k in ("low", "target", "high")] if isinstance(d, dict) else []
+        if not hours or not all(isinstance(h, (int, float)) and not isinstance(h, bool) for h in hours) \
+                or not 0 < hours[0] <= hours[1] <= hours[2] <= 24:
+            problems.append("day_hours needs low, target and high, in that order")
+
+    prefixes = data.get("ticket_prefixes", {})
+    if not isinstance(prefixes, dict) or not all(isinstance(v, str) for v in prefixes.values()):
+        problems.append("ticket_prefixes must map each prefix to a team")
+    folders = data.get("personal_folders", [])
+    if not isinstance(folders, list) or not all(isinstance(f, str) for f in folders):
+        problems.append("personal_folders must be a list of folder paths")
+    if not isinstance(data.get("downloads", ""), (str, type(None))):
+        problems.append("downloads must be a folder path, or null")
+    return problems
+
+
+def load_profile(path):
+    """The profile, with the skill's defaults for every setting left out."""
+    path = Path(path)
+    if not path.exists():
+        raise DataError(f"no {path.name} in {path.parent}: run `worklog.py init` to set it up")
+    data = read_json(path)
+    problems = profile_problems(data)
+    if problems:
+        raise DataError([f"{path.name}: {p}" for p in problems])
+    starter = read_json(STARTER / "profile.json")
+    return {**starter, **data, "limits": {**starter["limits"], **data.get("limits", {})}}
+
+
+def mapped(profile):
+    """The fields that have a column in the portal's CSV."""
+    return {c["field"] for c in profile["columns"] if "field" in c}
+
+
 def load_teams(path):
     """Return {team name: [allowed tags]}."""
-    data = json.loads(Path(path).read_text())
+    data = read_json(path)
     return {team: data["tag_lists"][key] for team, key in data["teams"].items()}
 
 
 def load_rules(path):
     """Saved rules: [{pattern, team?, tag?, description?}], pattern a case-insensitive regex."""
     path = Path(path)
-    return json.loads(path.read_text()) if path.exists() else []
+    return read_json(path) if path.exists() else []
 
 
 def apply_rules(desc, rules):
@@ -61,14 +197,14 @@ def remember_rules(path, rows):
         if desc and desc != original:
             rule["description"] = desc
         rules = [x for x in rules if x["pattern"] != rule["pattern"]] + [rule]
-    Path(path).write_text(json.dumps(rules, indent=2, ensure_ascii=False) + "\n")
+    write_json(path, rules)
 
 
 def load_ledger(path):
     path = Path(path)
     if not path.exists():
         return []
-    with path.open(newline="") as f:
+    with path.open(newline="", encoding="utf-8-sig") as f:
         return list(csv.DictReader(f))
 
 
@@ -273,7 +409,7 @@ def write_export(rows, out_dir, ledger_path, now):
         n += 1
         path = out_dir / f"{base}-{n}.csv"
     csv_rows = [{ROW_TO_CSV[k]: r[k].strip() for k in ROW_TO_CSV} for r in rows]
-    with path.open("w", newline="") as f:
+    with path.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=CSV_FIELDS)
         w.writeheader()
         w.writerows(csv_rows)
@@ -285,9 +421,9 @@ def write_export(rows, out_dir, ledger_path, now):
             f.seek(-1, 2)
             needs_newline = f.read(1) not in (b"\n", b"\r")
         if needs_newline:
-            with ledger_path.open("a", newline="") as f:
+            with ledger_path.open("a", newline="", encoding="utf-8") as f:
                 f.write("\n")
-    with ledger_path.open("a", newline="") as f:
+    with ledger_path.open("a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=LEDGER_FIELDS)
         if new_file:
             w.writeheader()
@@ -331,7 +467,7 @@ def sessions(start, end, root=None, exclude=(), max_prompts=15):
     found = []
     for f in sorted(root.glob("*/*.jsonl")):
         title, info, prompts, stamps = "", {}, [], []
-        with f.open(errors="replace") as fh:
+        with f.open(encoding="utf-8", errors="replace") as fh:
             for raw in fh:
                 try:
                     d = json.loads(raw)
@@ -397,7 +533,7 @@ def save_draft(draft_path, rows, feedback=""):
     draft = {"rows": clean}
     if str(feedback or "").strip():
         draft["feedback"] = str(feedback).strip()
-    Path(draft_path).write_text(json.dumps(draft, indent=2, ensure_ascii=False))
+    write_json(draft_path, draft)
     return clean
 
 
@@ -411,8 +547,7 @@ def clear_drafts(draft_path, out_dir, rows):
     out_dir = Path(out_dir)
     if Path(draft_path).resolve().parent != out_dir.resolve():
         return
-    (out_dir / "last-export.json").write_text(
-        json.dumps({"rows": clean_rows(rows)}, indent=2, ensure_ascii=False))
+    write_json(out_dir / "last-export.json", {"rows": clean_rows(rows)})
     for pattern in ("draft*.json", "tasks*.json"):
         for f in out_dir.glob(pattern):
             f.unlink()
@@ -473,7 +608,7 @@ def make_server(draft_path, root, port=0, downloads=None):
                 by_date = {}
                 for r in ledger:
                     by_date.setdefault(r["Date"], []).append(r["Hours"])
-                draft = json.loads(Path(draft_path).read_text())
+                draft = read_json(draft_path)
                 return self._send(200, {
                     "rows": draft["rows"],
                     "feedback": draft.get("feedback", ""),
@@ -661,11 +796,13 @@ def _print_rows(rows):
 
 
 def cmd_compute(args):
-    root = Path(args.root)
+    root = args.root
+    load_profile(root / "profile.json")
     teams = load_teams(root / "teams.json")
-    rows = compute(json.loads(Path(args.tasks).read_text()), load_rules(root / "rules.json"))
+    rows = compute(read_json(args.tasks), load_rules(root / "rules.json"))
     new = filter_new(rows, load_ledger(root / "exported.csv"))
-    Path(args.output).write_text(json.dumps({"rows": new}, indent=2, ensure_ascii=False))
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    write_json(args.output, {"rows": new})
     _print_rows(new)
     for e in validate(new, teams):
         if "hours must be" not in e:  # blank hours already show as "no time recorded"
@@ -681,11 +818,11 @@ def cmd_sessions(args):
 def main(argv=None):
     import argparse
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--root", default=str(ROOT), help="work-logs folder (default: this repo)")
+    p.add_argument("--root", help="your data folder (default: $WORKLOG_HOME, else ~/.worklog)")
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("compute", help="tasks JSON → draft rows")
     c.add_argument("tasks")
-    c.add_argument("-o", "--output", default=str(ROOT / "out" / "draft.json"))
+    c.add_argument("-o", "--output", help="default: out/draft.json in your data folder")
     c.set_defaults(func=cmd_compute)
     s = sub.add_parser("sessions", help="list Claude Code sessions between two dates")
     s.add_argument("start")
@@ -696,7 +833,7 @@ def main(argv=None):
     s.add_argument("--max-prompts", type=int, default=15)
     s.set_defaults(func=cmd_sessions)
     r = sub.add_parser("review", help="open the review page for a draft")
-    r.add_argument("draft", nargs="?", default=str(ROOT / "out" / "draft.json"))
+    r.add_argument("draft", nargs="?", help="default: out/draft.json in your data folder")
     r.add_argument("--port", type=int, default=REVIEW_PORT,
                    help=f"default {REVIEW_PORT}; replaces an earlier review of this folder there, "
                         "else tries the next ports")
@@ -705,7 +842,16 @@ def main(argv=None):
                         "('' to skip)")
     r.set_defaults(func=cmd_review)
     args = p.parse_args(argv)
-    return args.func(args)
+    args.root = data_root(args.root)
+    for name in ("output", "draft"):
+        if getattr(args, name, "") is None:
+            setattr(args, name, str(args.root / "out" / "draft.json"))
+    try:
+        return args.func(args)
+    except DataError as e:
+        for problem in e.problems:
+            print(problem, file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

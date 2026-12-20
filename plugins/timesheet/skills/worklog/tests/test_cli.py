@@ -63,7 +63,8 @@ class ComputeCommand(unittest.TestCase):
     def test_writes_draft_without_exported_rows_and_with_errors(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "teams.json").write_text((FIXTURES / "teams.json").read_text())
+            for f in ("profile.json", "teams.json"):
+                (d / f).write_text((FIXTURES / f).read_text())
             (d / "exported.csv").write_text(
                 "Date,Hours,Tag,Description,Team,ExportedAt\n"
                 "2026-12-15,01:00,Coding,Done already,Acme - Development,x\n")
