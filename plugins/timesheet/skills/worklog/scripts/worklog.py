@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""Work log helper: time math, validation, dedup and CSV export for the portal."""
+import csv
+import json
+import os
+import shutil
+import sys
+import re
+from datetime import date as Date
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+ROOT = SKILL_DIR
+PAGE = SKILL_DIR / "assets" / "review.html"
+CSV_FIELDS = ["Date", "Hours", "Tag", "Description", "Team"]
+LEDGER_FIELDS = CSV_FIELDS + ["ExportedAt"]
+ROW_TO_CSV = {"date": "Date", "hours": "Hours", "tag": "Tag",
+              "description": "Description", "team": "Team"}
+MAX_DESCRIPTION = 500  # the portal's limit on a description's characters
+MAX_MINUTES = 120  # rows longer than this should be split, unless they come from the calendar
+MIN_MINUTES = 5  # shorter rows are merged into a related one (the user's smallest log entry)
+
+
+# ---------- data ----------
+
+def load_teams(path):
+    """Return {team name: [allowed tags]}."""
+    data = json.loads(Path(path).read_text())
+    return {team: data["tag_lists"][key] for team, key in data["teams"].items()}
+
+
+def load_rules(path):
+    """Saved rules: [{pattern, team?, tag?, description?}], pattern a case-insensitive regex."""
+    path = Path(path)
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def apply_rules(desc, rules):
+    """First rule whose pattern matches the description, or {}."""
+    for rule in rules:
+        if re.search(rule["pattern"], desc, re.IGNORECASE):
+            return rule
+    return {}
+
+
+def remember_rules(path, rows):
+    """Save a rule for each row marked remember: its original text → its final team, tag
+    and (if it was renamed) description. A rule for the same text is replaced."""
+    keep = [r for r in rows if r.get("remember")
+            and ((r.get("original") or r.get("description") or "").strip())]
+    if not keep:
+        return
+    rules = load_rules(path)
+    for r in keep:
+        original = (r.get("original") or r.get("description")).strip()  # rows added on the page
+        rule = {"pattern": "^" + re.escape(" ".join(original.lower().split())) + "$"}
+        for k in ("team", "tag"):
+            if (r.get(k) or "").strip():
+                rule[k] = r[k].strip()
+        desc = (r.get("description") or "").strip()
+        if desc and desc != original:
+            rule["description"] = desc
+        rules = [x for x in rules if x["pattern"] != rule["pattern"]] + [rule]
+    Path(path).write_text(json.dumps(rules, indent=2, ensure_ascii=False) + "\n")
+
+
+def load_ledger(path):
+    path = Path(path)
+    if not path.exists():
+        return []
+    with path.open(newline="") as f:
+        return list(csv.DictReader(f))
+
+
+# ---------- time math ----------
+
+DAY = 24 * 60
+_TIME = re.compile(r"^(\d{1,2}):([0-5]\d)\s*(am|pm)?\s*(\+1)?$", re.I)
+
+
+def to_minutes(hhmm):
+    """Minutes since the day's midnight for a time as the notes or a draft write it.
+
+    Bare 12-hour times follow the notes: 10:xx and 11:xx are morning, 12:xx is noon,
+    1:00-9:59 are afternoon/evening. "am"/"pm" make a time exact ("11:30pm", "9:15am"),
+    13-23 o'clock is read as 24-hour, and 24:xx or later is past midnight. "+1" puts a
+    time on the next day ("12:45am+1"): past midnight on a workday that started the day
+    before. Past-midnight times come out at 1440 or more.
+    """
+    m = _TIME.match(hhmm.strip())
+    if not m:
+        raise ValueError(f"can't read the time '{hhmm.strip()}'")
+    h, mins, ampm, next_day = int(m[1]), int(m[2]), (m[3] or "").lower(), m[4]
+    if ampm:
+        if not 1 <= h <= 12:
+            raise ValueError(f"'{hhmm.strip()}' isn't a 12-hour time")
+        h = h % 12 + (12 if ampm == "pm" else 0)
+    elif 1 <= h <= 9:
+        h += 12
+    return h * 60 + mins + (DAY if next_day else 0)
+
+
+def _exact(text):
+    """True when a time says exactly when it is: am/pm, 24-hour (0 or 13+), or +1."""
+    m = _TIME.match(text.strip())
+    return bool(m and (m[3] or m[4] or int(m[1]) == 0 or int(m[1]) >= 13))
+
+
+def parse_range(text):
+    parts = re.split(r"\s*[-–]\s*", text.strip())
+    if len(parts) != 2:
+        raise ValueError(f"can't read the time range '{text}'")
+    start, end = (to_minutes(p) for p in parts)
+    if end < start and _exact(parts[1]):
+        end += DAY  # "11:30pm-12:45am", "23:30-0:45": runs past midnight
+    if end < start and parts[1].split(":")[0].strip() in ("10", "11") and end + 12 * 60 >= start:
+        end += 12 * 60  # "9:30-10:15": an evening start, so the 10 o'clock end is evening too
+    if end < start:
+        raise ValueError(f"time range '{text}' ends before it starts")
+    return start, end
+
+
+def _overlap(a, b):
+    return max(0, min(a[1], b[1]) - max(a[0], b[0]))
+
+
+def _merge(spans):
+    out = []
+    for s, e in sorted(spans):
+        if out and s <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], e))
+        else:
+            out.append((s, e))
+    return out
+
+
+def fmt_hours(minutes):
+    minutes = int(5 * round(minutes / 5))
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def fmt_clock(minutes):
+    """A time the way the notes write it, and that to_minutes reads back the same.
+
+    10am to 9:59pm is bare 12-hour ("10:30", "1:15"), as in the notes. Times the notes'
+    reading would get wrong carry am/pm ("9:15am", "11:30pm"), and past midnight on the
+    row's day adds "+1" ("12:45am+1").
+    """
+    minutes = int(minutes)
+    day, rest = divmod(minutes, DAY)
+    h, m = divmod(rest, 60)
+    text = f"{(h - 1) % 12 + 1}:{m:02d}"
+    if day or not 10 * 60 <= rest < 22 * 60:
+        text += "am" if h < 12 else "pm"
+    return text + ("+1" if day else "")
+
+
+def fmt_span(spans):
+    return ", ".join(f"{fmt_clock(s)}–{fmt_clock(e)}" for s, e in spans)
+
+
+def compute(tasks, rules=()):
+    """Turn structured tasks into portal rows.
+
+    Each task: {date, description, team, tag, ranges: ["11:25-1:00", ...], break: bool}.
+    Breaks are dropped and subtracted from any task time they overlap on the same date.
+    Overlapping tasks keep their full time (multitasking) but get a warning.
+    A task over MAX_MINUTES is warned unless it has "calendar": true; one under MIN_MINUTES
+    is warned so it gets merged into a related row.
+    The first matching rule (see load_rules) replaces team, tag and description.
+    """
+    spans, bad = {}, {}
+    for i, t in enumerate(tasks):
+        try:
+            spans[i] = _merge(parse_range(r) for r in t.get("ranges") or [])
+        except ValueError as e:
+            spans[i], bad[i] = [], str(e)
+    rows = []
+    for i, t in enumerate(tasks):
+        if t.get("break"):
+            continue
+        warnings = []
+        mine = spans[i]
+        warnings += [f"break '{o['description']}' was ignored: {bad[j]}"
+                     for j, o in enumerate(tasks)
+                     if j in bad and o.get("break") and o.get("date") == t.get("date")]
+        if i in bad:
+            hours = ""
+            warnings.append(bad[i])
+        elif not mine:
+            hours = ""
+            warnings.append("no time recorded")
+        else:
+            breaks = _merge(s for j, o in enumerate(tasks)
+                            if o.get("break") and o["date"] == t["date"] for s in spans[j])
+            total = sum(e - s for s, e in mine)
+            total -= sum(_overlap(a, b) for a in mine for b in breaks)
+            hours = fmt_hours(max(total, 0))
+            if total > MAX_MINUTES and not t.get("calendar"):
+                warnings.append("over 2 hours: split it into smaller tasks")
+            if 0 < total < MIN_MINUTES:
+                warnings.append("under 5 minutes: merge it into a related row")
+            for j, o in enumerate(tasks):
+                if j != i and not o.get("break") and o["date"] == t["date"] and \
+                        any(_overlap(a, b) for a in mine for b in spans[j]):
+                    warnings.append(f"overlaps {o['description']}")
+        rule = apply_rules(t["description"], rules)
+        row = {"date": t["date"], "hours": hours,
+               "team": rule.get("team", t.get("team", "")),
+               "tag": rule.get("tag", t.get("tag", "")),
+               "description": rule.get("description", t["description"]),
+               "original": t["description"], "warnings": warnings}
+        if mine:
+            row["span"] = fmt_span(mine)
+        if t.get("calendar"):
+            row["calendar"] = True
+        rows.append(row)
+    return rows
+
+
+# ---------- dedup + validation ----------
+
+def row_key(row):
+    """Identity of a row, from a draft row (lowercase keys) or a CSV row."""
+    g = lambda k: (row.get(k) if k in row else row.get(ROW_TO_CSV[k], "")) or ""  # noqa: E731
+    # Team and tag are left out on purpose: they're often filled in or changed on the review page.
+    return (g("date").strip(), " ".join(g("description").lower().split()))
+
+
+def filter_new(rows, ledger):
+    done = {row_key(r) for r in ledger}
+    return [r for r in rows if row_key(r) not in done]
+
+
+def validate(rows, teams):
+    errors = []
+    for n, r in enumerate(rows):
+        problems = []
+        try:
+            Date.fromisoformat(r.get("date", ""))
+        except ValueError:
+            problems.append(f"date '{r.get('date', '')}' is not YYYY-MM-DD")
+        hours = r.get("hours", "")
+        if not re.fullmatch(r"\d{2}:[0-5]\d", hours or "") or hours == "00:00":
+            problems.append("hours must be HH:MM and more than 00:00")
+        team = r.get("team", "")
+        if team not in teams:
+            problems.append(f"unknown team '{team}'")
+        elif not r.get("tag"):
+            problems.append("tag is empty")
+        elif r.get("tag") not in teams[team]:
+            problems.append(f"tag '{r.get('tag', '')}' is not allowed for {team}")
+        desc = (r.get("description") or "").strip()
+        if not desc:
+            problems.append("description is empty")
+        elif len(desc) > MAX_DESCRIPTION:
+            problems.append(f"description is {len(desc)} characters; the portal allows {MAX_DESCRIPTION}")
+        if "\n" in desc or "\r" in desc:
+            problems.append("description has a line break; keep it on one line")
+        errors += [f"row {n + 1}: {p}" for p in problems]
+    return errors
+
+
+# ---------- export ----------
+
+def write_export(rows, out_dir, ledger_path, now):
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dates = sorted(r["date"] for r in rows)
+    base = f"{dates[0]}_to_{dates[-1]}"
+    path, n = out_dir / f"{base}.csv", 1
+    while path.exists():
+        n += 1
+        path = out_dir / f"{base}-{n}.csv"
+    csv_rows = [{ROW_TO_CSV[k]: r[k].strip() for k in ROW_TO_CSV} for r in rows]
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+        w.writeheader()
+        w.writerows(csv_rows)
+    stamp = now.isoformat(timespec="seconds")
+    ledger_path = Path(ledger_path)
+    new_file = not ledger_path.exists() or ledger_path.stat().st_size == 0
+    if not new_file:
+        with ledger_path.open("rb") as f:
+            f.seek(-1, 2)
+            needs_newline = f.read(1) not in (b"\n", b"\r")
+        if needs_newline:
+            with ledger_path.open("a", newline="") as f:
+                f.write("\n")
+    with ledger_path.open("a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=LEDGER_FIELDS)
+        if new_file:
+            w.writeheader()
+        w.writerows({**r, "ExportedAt": stamp} for r in csv_rows)
+    return path
+
+
+# ---------- Claude Code sessions ----------
+
+def _local(ts):
+    from datetime import datetime
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
+
+
+def _local_date(ts):
+    return _local(ts).date().isoformat()
+
+
+def _local_time(ts):
+    """'YYYY-MM-DD HH:MM' in local time, 24-hour."""
+    return _local(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def _prompt_text(message):
+    content = (message or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content
+                         if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def sessions(start, end, root=None, exclude=(), max_prompts=15):
+    """Claude Code sessions with a human prompt whose local date is in [start, end].
+
+    Times are local 'YYYY-MM-DD HH:MM'; each prompt carries its own time, so a long
+    task can be split where the work in a session changed topic.
+    """
+    root = Path(root or Path.home() / ".claude" / "projects").expanduser()
+    found = []
+    for f in sorted(root.glob("*/*.jsonl")):
+        title, info, prompts, stamps = "", {}, [], []
+        with f.open(errors="replace") as fh:
+            for raw in fh:
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                if d.get("type") in ("custom-title", "ai-title"):
+                    title = d.get("customTitle") or d.get("aiTitle") or title
+                if d.get("type") != "user" or (d.get("origin") or {}).get("kind") != "human":
+                    continue
+                ts = d.get("timestamp")
+                if not ts or not (start <= _local_date(ts) <= end):
+                    continue
+                text = _prompt_text(d.get("message")).strip()
+                if not text:
+                    continue
+                if any(x in d.get("cwd", "") for x in exclude):
+                    break
+                info = info or {"session_id": d.get("sessionId", f.stem),
+                                "cwd": d.get("cwd", ""), "branch": d.get("gitBranch", "")}
+                prompts.append({"at": _local_time(ts), "text": text[:300]})
+                stamps.append(ts)
+        if prompts:
+            found.append({**info, "title": title, "first": _local_time(min(stamps)),
+                          "last": _local_time(max(stamps)), "prompt_count": len(prompts),
+                          "prompts": prompts[:max_prompts]})
+    return sorted(found, key=lambda s: s["first"])
+
+
+
+# ---------- review page ----------
+
+def _sum_hours(values):
+    total = 0
+    for v in values:
+        if re.fullmatch(r"\d{2}:\d{2}", v or ""):
+            h, m = v.split(":")
+            total += int(h) * 60 + int(m)
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def clean_rows(rows):
+    """The page's rows with only the fields a draft keeps."""
+    clean = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        c = {k: str(r.get(k) or "").strip() for k in list(ROW_TO_CSV) + ["note", "original", "span"]}
+        c["warnings"] = [str(w) for w in r.get("warnings") or []]
+        for flag in ("calendar", "remember"):
+            if r.get(flag):
+                c[flag] = True
+        # Set by the page once a row's hours change: the notes' time, to go back to.
+        for key in ("notesSpan", "notesHours"):
+            if r.get(key):
+                c[key] = str(r[key]).strip()
+        clean.append(c)
+    return clean
+
+
+def save_draft(draft_path, rows, feedback=""):
+    """Write the page's rows (and any general feedback for Claude) back to the draft."""
+    clean = clean_rows(rows)
+    draft = {"rows": clean}
+    if str(feedback or "").strip():
+        draft["feedback"] = str(feedback).strip()
+    Path(draft_path).write_text(json.dumps(draft, indent=2, ensure_ascii=False))
+    return clean
+
+
+def clear_drafts(draft_path, out_dir, rows):
+    """After an export, delete the working files it came from: out/draft*.json, tasks*.json.
+
+    The finalized rows stay in out/last-export.json (replaced each time), for corrections:
+    they hold what the CSV drops, such as clock times. That file is written first, so a
+    failure never loses them. A draft kept outside out/ is someone else's: nothing is cleared.
+    """
+    out_dir = Path(out_dir)
+    if Path(draft_path).resolve().parent != out_dir.resolve():
+        return
+    (out_dir / "last-export.json").write_text(
+        json.dumps({"rows": clean_rows(rows)}, indent=2, ensure_ascii=False))
+    for pattern in ("draft*.json", "tasks*.json"):
+        for f in out_dir.glob(pattern):
+            f.unlink()
+
+
+DOWNLOAD_NAME = "work-logs.csv"
+
+
+def copy_to_downloads(csv_path, downloads):
+    """Replace <downloads>/work-logs.csv with the export, for dragging into the portal.
+
+    Only this one file name is ever written, so nothing else in the folder is touched.
+    Returns the copy's path, or None when the folder doesn't exist.
+    """
+    folder = Path(downloads).expanduser()
+    if not folder.is_dir():
+        return None
+    dest = folder / DOWNLOAD_NAME
+    tmp = folder / f".{DOWNLOAD_NAME}.tmp"
+    shutil.copyfile(csv_path, tmp)
+    # Delete the old copy first, so the new one is a new file: Finder then gives it a fresh
+    # "Date Added" and lists it first. The rename means Finder never sees a half-written file.
+    dest.unlink(missing_ok=True)
+    os.replace(tmp, dest)
+    return dest
+
+
+def make_server(draft_path, root, port=0, downloads=None):
+    """Local review server.
+
+    /api/save rewrites the draft and keeps the review open. server.result is set once
+    the user finalizes, cancels, or sends the draft back to Claude with notes.
+    """
+    from datetime import datetime
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    root = Path(root)
+    teams = load_teams(root / "teams.json")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path == "/":
+                return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            if self.path == "/api/state":
+                ledger = load_ledger(root / "exported.csv")
+                by_date = {}
+                for r in ledger:
+                    by_date.setdefault(r["Date"], []).append(r["Hours"])
+                draft = json.loads(Path(draft_path).read_text())
+                return self._send(200, {
+                    "rows": draft["rows"],
+                    "feedback": draft.get("feedback", ""),
+                    "teams": teams,
+                    "exported_dates": {k: _sum_hours(v) for k, v in sorted(by_date.items())},
+                    "done": server.result is not None})
+            self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            origin = self.headers.get("Origin")
+            if origin and origin != f"http://127.0.0.1:{server.server_address[1]}":
+                return self._send(403, {"errors": ["bad origin"]})
+            if server.result is not None:
+                return self._send(409, {"errors": ["this review is already closed"]})
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(min(length, 2_000_000)) or b"{}")
+            except ValueError:
+                return self._send(400, {"errors": ["invalid JSON"]})
+            if self.path == "/api/cancel":
+                server.result = ("CANCELLED",)
+                return self._send(200, {"ok": True})
+            if self.path in ("/api/save", "/api/send-back"):
+                feedback = str(body.get("feedback") or "").strip()
+                if self.path == "/api/send-back" and not feedback and not any(
+                        isinstance(r, dict) and str(r.get("note") or "").strip()
+                        for r in body.get("rows") or []):
+                    return self._send(400, {"errors": ["write a row note or general feedback first"]})
+                rows = save_draft(draft_path, body.get("rows") or [], feedback)
+                remember_rules(root / "rules.json", rows)
+                if self.path == "/api/send-back":
+                    server.result = ("REVISE", str(draft_path),
+                                     sum(1 for r in rows if r["note"])) + (("feedback",) if feedback else ())
+                return self._send(200, {"ok": True, "path": str(draft_path)})
+            if self.path != "/api/finalize":
+                return self._send(404, {"errors": ["not found"]})
+            rows = [{k: str(r.get(k, "")).strip() for k in ROW_TO_CSV}
+                    for r in body.get("rows") or []]
+            if not rows:
+                return self._send(400, {"errors": ["no rows to export"]})
+            errors = validate(rows, teams)
+            done = {row_key(r) for r in load_ledger(root / "exported.csv")}
+            errors += [f"row {n + 1}: already exported" for n, r in enumerate(rows)
+                       if row_key(r) in done]
+            keys = [row_key(r) for r in rows]
+            errors += [f"row {n + 1}: duplicate of an earlier row" for n, k in enumerate(keys)
+                       if k in keys[:n]]
+            if errors:
+                return self._send(400, {"errors": errors})
+            path = write_export(rows, root / "out", root / "exported.csv", datetime.now())
+            remember_rules(root / "rules.json", [r for r in body["rows"] if isinstance(r, dict)])
+            server.result = ("EXPORTED", str(path), len(rows))
+            try:
+                clear_drafts(draft_path, root / "out", body["rows"])
+            except OSError as e:  # the export itself is done; only the tidying up failed
+                print(f"could not clear the old drafts: {e}", file=sys.stderr)
+            copy = None
+            if downloads:
+                try:
+                    copy = copy_to_downloads(path, downloads)
+                except OSError as e:  # the export itself is done; only the convenience copy failed
+                    print(f"could not copy the CSV to {downloads}: {e}", file=sys.stderr)
+            server.copy = copy
+            self._send(200, {"path": str(path), "count": len(rows),
+                             "copy": str(copy) if copy else None})
+
+    # Single-threaded on purpose: finalize requests run one at a time (no double export),
+    # and handle_request() returns only after the response is sent.
+    server = HTTPServer(("127.0.0.1", port), Handler)
+    server.result = None
+    server.copy = None
+    return server
+
+
+REVIEW_PORT = 8765  # one address for the review page, so the tab and its settings carry over
+PORT_TRIES = 20  # ports tried after REVIEW_PORT, one by one, before giving up
+
+
+def _run(cmd):
+    import subprocess
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def stale_review_pid(port, root):
+    """PID of an earlier `worklog.py review` of the same folder listening on `port`, else None.
+
+    Looks the listener up with lsof and ps (macOS and Linux), so it also finds reviews
+    started by older versions of this script, which have no endpoint to ask.
+    """
+    pids = _run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"]).split()
+    if len(pids) != 1 or not pids[0].isdigit() or int(pids[0]) == os.getpid():
+        return None
+    pid = pids[0]
+    args = _run(["ps", "-o", "command=", "-p", pid]).split()
+    cwd = next((line[1:] for line in _run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"]).splitlines()
+                if line.startswith("n")), None)
+    script = next((i for i, a in enumerate(args) if a.endswith("worklog.py")), None)
+    if script is None or cwd is None or "review" not in args[script + 1:]:
+        return None
+    path = (Path(cwd) / args[script]).resolve()
+    if path != Path(__file__).resolve():
+        return None
+    theirs = path.parent.parent
+    if "--root" in args[script + 1:]:
+        i = args.index("--root", script + 1)
+        if i + 1 >= len(args):
+            return None
+        theirs = (Path(cwd) / args[i + 1]).resolve()
+    return int(pid) if theirs == Path(root).resolve() else None
+
+
+def _stop(pid, port):
+    """Ask a stale review to exit, and wait up to 5 s for its port to free up."""
+    import signal
+    import socket
+    import time
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(50):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return
+            except OSError:
+                time.sleep(0.1)
+
+
+def open_review_server(draft_path, root, port=REVIEW_PORT, downloads=None):
+    """The review server on `port`.
+
+    An earlier review of the same folder still holding `port` is stopped and replaced.
+    If another program holds it, the next ports are tried in order (port + 1, port + 2, ...).
+    """
+    if not port:
+        return make_server(draft_path, root, 0, downloads)
+    pid = stale_review_pid(port, root)
+    if pid:
+        print(f"port {port}: stopping the earlier review (pid {pid})", file=sys.stderr)
+        _stop(pid, port)
+    for p in range(port, port + PORT_TRIES + 1):
+        try:
+            server = make_server(draft_path, root, p, downloads)
+        except OSError:
+            continue
+        if p != port:
+            print(f"port {port} is busy with another program; using {p}", file=sys.stderr)
+        return server
+    raise OSError(f"ports {port}-{port + PORT_TRIES} are all busy")
+
+
+def cmd_review(args):
+    import signal
+    server = open_review_server(args.draft, args.root, args.port, args.downloads or None)
+
+    def replaced(*_):  # a newer review of this folder took over the port
+        server.result = ("CANCELLED", "replaced by a newer review")
+        raise SystemExit
+
+    signal.signal(signal.SIGTERM, replaced)
+    print(f"REVIEW_URL http://127.0.0.1:{server.server_address[1]}/", flush=True)
+    try:
+        while server.result is None:
+            server.handle_request()
+    except SystemExit:
+        pass
+    finally:
+        server.server_close()
+    print(" ".join(str(x) for x in server.result), flush=True)
+    if server.copy:
+        print(f"COPIED {server.copy}", flush=True)
+    return 0 if server.result[0] in ("EXPORTED", "REVISE") else 1
+
+
+# ---------- CLI ----------
+
+def _print_rows(rows):
+    for r in rows:
+        warn = f"  ⚠ {'; '.join(r['warnings'])}" if r.get("warnings") else ""
+        print(f"{r['date']}  {r['hours'] or '--:--'}  {r['team']} / {r['tag']}  {r['description']}{warn}")
+
+
+def cmd_compute(args):
+    root = Path(args.root)
+    teams = load_teams(root / "teams.json")
+    rows = compute(json.loads(Path(args.tasks).read_text()), load_rules(root / "rules.json"))
+    new = filter_new(rows, load_ledger(root / "exported.csv"))
+    Path(args.output).write_text(json.dumps({"rows": new}, indent=2, ensure_ascii=False))
+    _print_rows(new)
+    for e in validate(new, teams):
+        if "hours must be" not in e:  # blank hours already show as "no time recorded"
+            print(f"  needs fixing on the page: {e}")
+    print(f"{len(new)} rows drafted, {len(rows) - len(new)} already exported → {args.output}")
+
+
+def cmd_sessions(args):
+    print(json.dumps(sessions(args.start, args.end, args.projects, args.exclude,
+                              args.max_prompts), indent=2))
+
+
+def main(argv=None):
+    import argparse
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--root", default=str(ROOT), help="work-logs folder (default: this repo)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("compute", help="tasks JSON → draft rows")
+    c.add_argument("tasks")
+    c.add_argument("-o", "--output", default=str(ROOT / "out" / "draft.json"))
+    c.set_defaults(func=cmd_compute)
+    s = sub.add_parser("sessions", help="list Claude Code sessions between two dates")
+    s.add_argument("start")
+    s.add_argument("end")
+    s.add_argument("--projects", default=None, help="transcripts folder (default ~/.claude/projects)")
+    s.add_argument("--exclude", action="append", default=[],
+                   help="skip sessions whose folder contains this text (repeatable)")
+    s.add_argument("--max-prompts", type=int, default=15)
+    s.set_defaults(func=cmd_sessions)
+    r = sub.add_parser("review", help="open the review page for a draft")
+    r.add_argument("draft", nargs="?", default=str(ROOT / "out" / "draft.json"))
+    r.add_argument("--port", type=int, default=REVIEW_PORT,
+                   help=f"default {REVIEW_PORT}; replaces an earlier review of this folder there, "
+                        "else tries the next ports")
+    r.add_argument("--downloads", default="~/Downloads",
+                   help=f"also put the export here as {DOWNLOAD_NAME}, replacing the last one "
+                        "('' to skip)")
+    r.set_defaults(func=cmd_review)
+    args = p.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,1742 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review work logs</title>
+<script>
+  // Apply the saved theme before first paint, so the page never flashes the wrong one.
+  // A cookie, not localStorage: each review runs on a new port, and cookies ignore the port.
+  const savedTheme = () => (document.cookie.match(/(?:^|; )worklog-theme=(\w+)/) || [])[1] || "system";
+  (() => {
+    const t = savedTheme();
+    if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  })();
+</script>
+<style>
+  /* Light is the base; dark applies when chosen, or when "System" is chosen and the OS is dark. */
+  :root {
+    color-scheme: light;
+    --canvas: #e8ecf0; --surface: #ffffff; --sunk: #f3f5f8; --ink: #16202a; --muted: #5a6776;
+    --rule: #d4dbe3; --rule-strong: #b9c3ce;
+    --accent: #0d6870; --accent-ink: #ffffff; --focus: #1b8f99;
+    --warn: #9a5b00; --warn-bg: #fff4df; --err: #bc4c00; --err-bg: #fff1e5;
+    --ok: #0969da; --ok-bg: #ddf4ff;
+    --team-1: #2f45b8; --team-2: #d9709f; --team-none: #9aa4b1;
+    --shadow: 0 1px 0 rgba(22, 32, 42, .04), 0 6px 18px -10px rgba(22, 32, 42, .25);
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --canvas: #0e1318; --surface: #161c23; --sunk: #1c242d; --ink: #e3e8ee; --muted: #8e9aa8;
+    --rule: #28313b; --rule-strong: #3a4552;
+    --accent: #4dbdc6; --accent-ink: #062327; --focus: #6fd3db;
+    --warn: #f1b65b; --warn-bg: #2d2412; --err: #f0883e; --err-bg: #33200f;
+    --ok: #58a6ff; --ok-bg: #0f2236;
+    --team-1: #7f8ef7; --team-2: #bf4f7f; --team-none: #6b7684;
+    --shadow: 0 1px 0 rgba(0, 0, 0, .3), 0 10px 24px -12px rgba(0, 0, 0, .6);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+      color-scheme: dark;
+      --canvas: #0e1318; --surface: #161c23; --sunk: #1c242d; --ink: #e3e8ee; --muted: #8e9aa8;
+      --rule: #28313b; --rule-strong: #3a4552;
+      --accent: #4dbdc6; --accent-ink: #062327; --focus: #6fd3db;
+      --warn: #f1b65b; --warn-bg: #2d2412; --err: #f0883e; --err-bg: #33200f;
+      --ok: #58a6ff; --ok-bg: #0f2236;
+      --team-1: #7f8ef7; --team-2: #bf4f7f; --team-none: #6b7684;
+      --shadow: 0 1px 0 rgba(0, 0, 0, .3), 0 10px 24px -12px rgba(0, 0, 0, .6);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--canvas); color: var(--ink);
+         font: 14px/1.5 "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+         font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  /* The page keeps rows in place itself (render() restores them, rows fold in and out), so
+     the browser's own scroll anchoring would only fight those animations. */
+  html { overflow-anchor: none; }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 24px 140px; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+  /* Header */
+  header.top { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px;
+               flex-wrap: wrap; margin-bottom: 24px; }
+  h1 { font-size: 26px; line-height: 1.15; font-weight: 600; letter-spacing: -.01em; margin: 0; }
+  .sub { color: var(--muted); margin-top: 4px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+  .sub button { padding: 2px 8px; font-size: 13px; }
+
+  .theme { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px;
+           background: var(--surface); border: 1px solid var(--rule); }
+  .theme button { border: 0; background: none; color: var(--muted); padding: 5px 12px;
+                  border-radius: 7px; font-weight: 500; }
+  .theme button:hover { color: var(--ink); }
+  .theme button[aria-pressed="true"] { background: var(--sunk); color: var(--ink);
+                                       box-shadow: inset 0 0 0 1px var(--rule-strong); }
+
+  /* Floats above the bottom bar, next to the buttons that raise it: a banner in the page's
+     flow would push every row down when it appears, and sit out of view when scrolled. */
+  .msg { position: fixed; left: 50%; transform: translateX(-50%); z-index: 90; width: max-content;
+         max-width: min(720px, calc(100vw - 24px)); padding: 12px 16px; border-radius: 10px;
+         display: none; white-space: pre-line; box-shadow: 0 6px 24px rgb(0 0 0 / .18);
+         transition: opacity var(--motion-msg-fade); }
+  .msg.fading { opacity: 0; }
+  .msg.err { display: block; background: var(--err-bg); color: var(--err); }
+  .msg-actions { margin-top: 10px; }
+  .msg-actions span { font-size: 13px; }
+  /* Notices that aren't errors are toasts, stacked above the bottom bar: the newest at the
+     bottom, nearest where it came from, older ones above, at most MAX_TOASTS. Each has its
+     text, any secondary actions (muted), at most one primary action (accent, bold), then ✕.
+     Everything sits on a 28px line, so the buttons line up with the text's first line. */
+  .toasts { position: fixed; left: 50%; transform: translateX(-50%); z-index: 90; width: max-content;
+            max-width: min(720px, calc(100vw - 24px)); display: flex; flex-direction: column; align-items: stretch; }
+  .toast { display: flex; align-items: flex-start; gap: 4px; margin-top: 8px; padding: 6px 6px 6px 16px;
+           border-radius: 10px; background: var(--surface); color: var(--ink); border: 1px solid var(--rule-strong);
+           box-shadow: 0 6px 24px rgb(0 0 0 / .18); white-space: pre-line; line-height: 20px; }
+  .toast-text { flex: 1; padding: 4px 0; margin-right: 8px; }  /* stacked toasts share one width */
+  .toast-actions { display: inline-flex; gap: 2px; }
+  .toast button { border: 0; background: none; padding: 4px 10px; line-height: 20px; border-radius: 7px;
+                  color: var(--muted); }
+  .toast button:hover:not(:disabled) { background: var(--sunk); color: var(--ink); }
+  .toast button.primary-action { color: var(--accent); font-weight: 600; }
+  .toast button.primary-action:hover:not(:disabled) { color: var(--accent); }
+  .toast .toast-close { width: 28px; height: 28px; padding: 0; display: grid; place-items: center; font-size: 13px; }
+
+  /* A day: heading, timeline of the day, then its rows */
+  .day { display: block; background: var(--surface); border: 1px solid var(--rule); border-radius: 14px;
+         box-shadow: var(--shadow); margin-bottom: 20px; scroll-margin-top: 12px; }
+  /* An open day's heading, then its timeline, stay pinned while its rows scroll under them. */
+  .day-toggle { display: flex; align-items: center; gap: 14px; padding: 16px 20px; cursor: pointer;
+                list-style: none; border-radius: 14px; background: var(--surface); }
+  .day-toggle::-webkit-details-marker { display: none; }
+  .day-toggle:hover { background: var(--sunk); }
+  .day[open] > .day-toggle { position: sticky; top: 0; z-index: 21; border-radius: 14px 14px 0 0;
+                             padding-bottom: 4px; background: var(--surface); }
+  .day[open] > .day-toggle:hover { background: var(--surface); }
+  /* Pinned at the top, square corners: rounded ones would let the rows show through. */
+  .day.stuck > .day-toggle { border-radius: 0; }
+  .day-pin { position: sticky; top: var(--head-h, 64px); z-index: 20; background: var(--surface);
+             border-bottom: 1px solid var(--rule); box-shadow: 0 8px 12px -12px rgba(0, 0, 0, .35); }
+  .chev { width: 8px; height: 8px; flex: none; border: solid var(--muted); border-width: 0 2px 2px 0;
+          transform: rotate(-45deg); margin: 0 4px 0 2px; }
+  .day[open] .chev { transform: rotate(45deg); margin-top: -4px; }
+  .day-name { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+  .day-name strong { font-size: 17px; font-weight: 600; }
+  .day-facts { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+  .day-facts .attn-day { color: var(--err); }
+  .day-facts .ok-day { color: var(--ok); }
+  /* Status never rests on colour: errors and successes carry an icon too (hidden from
+     screen readers, which already get the words). Errors and warnings can look alike to
+     protan and deutan eyes, so warnings stay plain text with no icon. */
+  .attn-day::before, #status .attn::before, .msg.err::before { content: "⚠" / ""; margin-right: 5px; }
+  .ok-day::before, #status .ready::before { content: "✓" / ""; margin-right: 4px; font-weight: 700; }
+  .day-sum { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; }
+  .day-total { font-size: 24px; font-weight: 600; letter-spacing: -.01em; }
+  .day-total.off { color: var(--warn); }
+  .day-sum .day-note.off { color: var(--warn); }
+  .day-sum .muted { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .exported { margin: 6px 20px 0 46px; font-size: 13px; color: var(--muted); }
+  .exported:empty { display: none; }
+  .timeline { position: relative; margin: 12px 20px 0; padding: 0 0 22px; }
+  .track { position: relative; background: var(--sunk); border-radius: 6px;
+           background-image: repeating-linear-gradient(to right, var(--rule) 0 1px, transparent 1px var(--hour, 60px)); }
+  .block { position: absolute; border-radius: 4px; height: 12px; cursor: pointer;
+           background: var(--c, var(--team-none)); opacity: .9; border: 0; padding: 0; }
+  .block:hover, .block.hot { opacity: 1; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--c); }
+  .block.cal { background: repeating-linear-gradient(135deg, var(--c) 0 5px,
+                 color-mix(in srgb, var(--c) 65%, var(--surface)) 5px 8px); }
+  .ticks { position: absolute; left: 0; right: 0; bottom: 0; height: 16px; font-size: 11px; color: var(--muted); }
+  .ticks span { position: absolute; transform: translateX(-50%); }
+  .ticks span:first-child { transform: none; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin: 0 20px 6px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 18px; height: 10px; border-radius: 3px; margin-right: 6px;
+              vertical-align: -1px; background: var(--c); }
+  .legend { padding-bottom: 10px; }
+  .legend b { font-weight: 600; color: var(--ink); margin-left: 5px; font-variant-numeric: tabular-nums; }
+  /* The day's hours split by team, under the day total: one segment per team in its colour,
+     2px of surface between segments, rounded ends. Its exact numbers are in the tooltip
+     and in the open day's legend. */
+  .day-split { display: flex; gap: 2px; width: 120px; height: 6px; margin-top: 6px; }
+  .day-split:empty { display: none; }
+  .day-split i { flex: var(--w) 1 0; min-width: 4px; border-radius: 3px; background: var(--c); }
+  @media (prefers-reduced-motion: no-preference) {
+    .day-split i { transition: flex-grow var(--motion-state); }
+  }
+
+  /* A row */
+  .row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 190px 160px 34px;
+         gap: 4px 10px; align-items: start; padding: 12px 20px 12px 17px;
+         border-top: 1px solid var(--rule); border-left: 3px solid var(--c, var(--team-none)); }
+  .row:first-of-type { border-top: 0; }
+  .row.hot { background: color-mix(in srgb, var(--focus) 8%, transparent); }
+  .meta { grid-column: 2 / 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+          font-size: 12.5px; color: var(--muted); padding-left: 7px; }
+  .meta .span { color: var(--ink); }
+  .badge { padding: 1px 8px; border-radius: 999px; background: var(--sunk); border: 1px solid var(--rule); }
+  .warn { color: var(--warn); }
+  /* The count shows while you edit a description, and stays once it nears or passes the limit. */
+  /* Sits inside the field's right end, so showing it never moves the layout. */
+  .desc-cell { position: relative; }
+  .chars { position: absolute; right: 9px; top: 9px; font-size: 12px; line-height: 1.4; color: var(--muted);
+           pointer-events: none; visibility: hidden; }
+  .desc-cell:focus-within .chars, .chars.near, .chars.over { visibility: visible; }
+  .desc-cell:focus-within .desc, .desc-cell:has(.chars.near, .chars.over) .desc { padding-right: 72px; }
+  .chars.near { color: var(--warn); }
+  .chars.over { color: var(--err); font-weight: 500; }
+
+  input { width: 100%; font: inherit; color: var(--ink); background: transparent;
+          border: 1px solid transparent; border-radius: 7px; padding: 6px 7px; }
+  input:hover:not(:disabled) { border-color: var(--rule); }
+  input:focus { outline: none; border-color: var(--focus); background: var(--surface);
+                box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent); }
+  input::placeholder { color: var(--muted); opacity: .8; }
+  input:disabled { color: var(--muted); }
+  input.hours { font-size: 17px; font-weight: 600; padding: 4px 6px; }
+  input.desc { font-size: 15px; font-weight: 500; }
+  .bad { border-color: var(--err) !important; background: var(--err-bg) !important; }
+
+  input[type="date"] { width: auto; font-size: 12.5px; padding: 2px 6px; color: var(--muted); cursor: pointer; }
+  input[type="date"]::-webkit-calendar-picker-indicator { cursor: pointer; opacity: .6; }
+  input.note { width: 230px; font-size: 12.5px; padding: 2px 6px; color: var(--muted); }
+  input.note:not(:placeholder-shown) { color: var(--accent); font-weight: 500; }
+
+  label.remember { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  label.remember input { width: auto; margin: 0; accent-color: var(--accent); }
+  label.remember:has(input:checked) { color: var(--accent); }
+
+  .dur { position: relative; }
+  .dur-pop { position: absolute; z-index: 30; left: 0; top: calc(100% + 6px); width: 272px; padding: 12px;
+             background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 12px;
+             box-shadow: 0 14px 34px -10px rgba(0, 0, 0, .35); display: grid; gap: 12px; }
+  .dur-pop[hidden] { display: none; }
+  .dur-pop button { padding: 4px 8px; border-radius: 7px; font-size: 13px; border: 1px solid transparent;
+                    background: none; color: var(--ink); }
+  .dur-pop button:hover { background: var(--sunk); border-color: var(--rule); }
+  .dur-pop button.on, .dur-pop button.chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .dur-notes { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted);
+               padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
+  .dur-notes span { flex: 1; }
+  .dur-pop button.dur-use { border-color: var(--rule-strong); font-weight: 600; }
+  .dur-chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .dur-pop button.chip { border-color: var(--rule); font-weight: 500; }
+  .dur-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .dur-label { font-size: 12px; color: var(--muted); margin: 0 0 4px 2px; }
+  .dur-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; max-height: 132px; overflow-y: auto; }
+  .dur-hint { font-size: 12px; color: var(--muted); }
+  #tip { position: fixed; z-index: 100; max-width: 280px; padding: 6px 10px; border-radius: 8px;
+         background: var(--ink); color: var(--surface); font-size: 12.5px; line-height: 1.4;
+         pointer-events: none; box-shadow: 0 8px 20px -8px rgba(0, 0, 0, .45); white-space: pre-line; }
+  #tip[hidden] { display: none; }
+  .tipwrap { display: inline-flex; }
+  .tipwrap button:disabled { pointer-events: none; }  /* let the wrapper get the hover */
+  @media (prefers-reduced-motion: no-preference) {
+    #tip:not([hidden]) { animation: tip-in var(--motion-pop); }
+    @keyframes tip-in { from { opacity: 0; transform: translateY(2px); } }
+  }
+  .combo { position: relative; }
+  .combo input { padding-right: 24px; text-overflow: ellipsis; }
+  .combo::after { content: ""; position: absolute; right: 10px; top: 14px; width: 6px; height: 6px;
+                  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+                  pointer-events: none; }
+  .combo ul { position: absolute; z-index: 30; left: 0; min-width: 100%; top: calc(100% + 4px);
+              max-height: 280px; overflow-y: auto; margin: 0; padding: 4px; list-style: none;
+              background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 10px;
+              box-shadow: 0 14px 34px -10px rgba(0, 0, 0, .35); }
+  .combo li { padding: 6px 9px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+  .combo li.active { background: var(--accent); color: var(--accent-ink); }
+  .combo li.empty { color: var(--muted); cursor: default; }
+
+  button { font: inherit; border-radius: 9px; padding: 8px 15px; cursor: pointer;
+           border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button.quiet { border-color: transparent; background: none; color: var(--muted); }
+  button.quiet:hover:not(:disabled) { color: var(--ink); border-color: transparent; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+
+  /* Send back: a split button. The main part sends; the caret opens a popover above it
+     for general feedback on the whole draft (like a GitHub PR review). */
+  .sendgroup { position: relative; display: inline-flex; }
+  #sendback { border-radius: 9px 0 0 9px; }
+  #sendmore { border-radius: 0 9px 9px 0; margin-left: -1px; padding: 8px 10px; line-height: 1; }
+  #sendmore[aria-expanded="true"] { background: var(--sunk); border-color: var(--muted); }
+  .fb-pop { position: absolute; right: 0; bottom: calc(100% + 12px); z-index: 50;
+            width: min(420px, calc(100vw - 32px)); padding: 14px 14px 12px; border-radius: 12px;
+            background: var(--surface); color: var(--ink); border: 1px solid var(--rule-strong);
+            box-shadow: var(--shadow), 0 12px 32px -12px rgba(0, 0, 0, .35); }
+  .fb-pop[hidden] { display: none; }
+  .fb-pop::after { content: ""; position: absolute; right: 16px; bottom: -7px; width: 12px; height: 12px;
+                   background: var(--surface); border: solid var(--rule-strong); border-width: 0 1px 1px 0;
+                   transform: rotate(45deg); }
+  .fb-pop h2 { margin: 0 0 2px; font-size: 14px; }
+  .fb-pop p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+  .fb-pop textarea { width: 100%; box-sizing: border-box; min-height: 110px; resize: vertical; font: inherit;
+                     font-size: 13.5px; line-height: 1.45; padding: 8px 10px; border-radius: 8px;
+                     border: 1px solid var(--rule-strong); background: var(--sunk); color: var(--ink); }
+  .fb-pop textarea:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .fb-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+  .fb-actions .kbd { flex: 1; font-size: 12px; color: var(--muted); }
+  .fb-actions button { padding: 6px 12px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .fb-pop:not([hidden]) { animation: tip-in var(--motion-pop); }
+    .row.flash { animation: row-flash var(--motion-flash); }
+  }
+  button.danger { background: var(--err); border-color: var(--err); color: var(--surface); font-weight: 600; }
+  /* Confirmations: a small popover above the button that asked, like the feedback one. */
+  .confirm-pop { position: fixed; width: min(340px, calc(100vw - 24px)); }
+  .confirm-pop::after { right: var(--arrow, 16px); }
+  .confirm-pop p { color: var(--ink); font-size: 13.5px; }
+  /* A row whose team, tag or date just changed glows briefly, so the eye finds it. */
+  @keyframes row-flash { from { background: color-mix(in srgb, var(--accent) 16%, transparent); } }
+  button.x { border: 0; background: none; color: var(--muted); padding: 6px; line-height: 1; font-size: 15px; }
+  button.x:hover:not(:disabled) { color: var(--err); }
+  .add { padding: 8px 20px 14px 20px; }
+  .add button { padding: 5px 10px; }
+
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: color-mix(in srgb, var(--surface) 88%, transparent);
+         backdrop-filter: blur(10px); border-top: 1px solid var(--rule); }
+  .bar > div { max-width: 1120px; margin: 0 auto; padding: 12px 24px; display: flex; gap: 10px;
+               align-items: center; flex-wrap: wrap; }
+  .bar .spacer { flex: 1; }
+  #status { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); }
+  #status .attn { color: var(--err); background: none; border: 0; padding: 0; text-decoration: underline;
+                  text-underline-offset: 3px; }
+  #status .ready { color: var(--ok); }
+
+  @media (max-width: 900px) {
+    #status { flex-basis: 100%; }
+    .bar .spacer { display: none; }
+    .bar > div { justify-content: flex-end; }
+  }
+  @media (max-width: 940px) {
+    .row { grid-template-columns: 70px minmax(0, 1fr) minmax(0, 1fr) 34px; }
+    .row .desc-cell { grid-column: 2 / 4; }
+    .row .team-cell { grid-column: 2; grid-row: 2; }
+    .row .tag-cell { grid-column: 3; grid-row: 2; }
+    .row .del-cell { grid-column: 4; grid-row: 1; }
+    .meta { grid-column: 2 / 4; }
+  }
+  @media (max-width: 600px) {
+    main { padding: 20px 12px 200px; }
+    .row { grid-template-columns: 70px minmax(0, 1fr) 34px; padding: 12px 10px 12px 8px; }
+    .row .desc-cell { grid-column: 2; }
+    .row .team-cell { grid-column: 1 / 3; grid-row: 2; }
+    .row .tag-cell { grid-column: 1 / 3; grid-row: 3; }
+    .row .del-cell { grid-column: 3; grid-row: 1; }
+    .meta { grid-column: 1 / 4; padding-left: 0; }
+    input.note { width: 100%; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .row.hot { transition: background-color .4s; }
+    /* Every popup enters the same way (MOTION.pop); popups leave at once. */
+    .combo ul:not([hidden]), .dur-pop:not([hidden]) { animation: tip-in var(--motion-pop); }
+    .msg.err { animation: msg-in var(--motion-slide); }
+    @keyframes msg-in { from { opacity: 0; transform: translate(-50%, 16px); } }
+    /* State colours (an error border, an amber day total) cross-fade instead of snapping. */
+    input, .day-total, .day-note, .combo input { transition: border-color var(--motion-state), background-color var(--motion-state),
+                                                 color var(--motion-state); }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div>
+      <h1 id="title">Review work logs</h1>
+      <div class="sub"><span id="count"></span>
+        <button type="button" class="quiet" id="alldays" hidden></button></div>
+    </div>
+    <div class="theme" role="group" aria-label="Theme">
+      <button type="button" data-theme="light">Light</button>
+      <button type="button" data-theme="dark">Dark</button>
+      <button type="button" data-theme="system">System</button>
+    </div>
+  </header>
+  <div class="msg" id="msg" role="alert"></div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <div id="days"></div>
+</main>
+<div class="bar"><div>
+  <div id="status" aria-live="polite"></div>
+  <span class="spacer"></span>
+  <!-- Each button sits in a span that carries its tip: a disabled button gets no hover events. -->
+  <span class="tipwrap"><button class="quiet" id="cancel">Close review</button></span>
+  <span class="tipwrap"><button id="discard">Discard changes</button></span>
+  <span class="tipwrap"><button id="save">Save draft</button></span>
+  <span class="sendgroup">
+    <span class="tipwrap"><button id="sendback">Send back to Claude</button></span>
+    <span class="tipwrap"><button id="sendmore" aria-label="Send back with general feedback"
+      aria-haspopup="dialog" aria-expanded="false" aria-controls="fb">▾</button></span>
+    <div class="fb-pop" id="fb" role="dialog" aria-labelledby="fb-title" hidden>
+      <h2 id="fb-title">Feedback for Claude</h2>
+      <p id="fb-notes"></p>
+      <textarea id="fb-text" aria-labelledby="fb-title"
+        placeholder="For example: several rows use Coding for code reviews; use Code Review for all of them."></textarea>
+      <div class="fb-actions">
+        <span class="kbd" id="fb-kbd"></span>
+        <button type="button" class="quiet" id="fb-cancel">Cancel</button>
+        <button type="button" class="primary" id="fb-send">Send with feedback</button>
+      </div>
+    </div>
+  </span>
+  <span class="tipwrap"><button class="primary" id="finalize">Finalize</button></span>
+</div></div>
+<div class="fb-pop confirm-pop" id="cp" role="alertdialog" aria-labelledby="cp-title" aria-describedby="cp-text" hidden>
+  <h2 id="cp-title"></h2>
+  <p id="cp-text"></p>
+  <div class="fb-actions">
+    <button type="button" class="quiet" id="cp-no">Cancel</button>
+    <button type="button" id="cp-yes"></button>
+  </div>
+</div>
+
+<script>
+let state = { rows: [], teams: {}, exported_dates: {}, feedback: "" };
+let closed = false;
+let dirty = false;
+let openDays = null;    // the days shown expanded, kept in step with each <details>
+let oneDay = true;      // days share a <details name>, so the browser keeps one open
+const LONG = "over 2 hours: split it into smaller tasks";
+const $ = (id) => document.getElementById(id);
+const HOURS = /^\d{2}:[0-5]\d$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_DESC = 500;  // the portal's limit
+
+// Every animation's timing, in one place so they stay alike. Awaited animations use
+// .finished.catch(): a cancelled one (its element rebuilt) just ends instead of throwing. Durations in ms. The CSS
+// reads the ones it needs from the --motion-* properties set just below.
+const MOTION = {
+  fadeOut: 160,      // a row or day fading out before it folds shut
+  fold: 220,         // its space opening or closing; the rows below slide with it
+  fadeIn: 160,       // a row or day fading in after its space opens
+  slide: 260,        // a row sliding to its new place after a rebuild
+  appear: 220,       // a new row fading in after a rebuild
+  pop: 120,          // popovers and tips appearing
+  flash: 1200,       // the glow on a row whose team or date changed
+  msgShow: 4000,     // how long "Saved" and "Changes discarded" stay
+  toastShow: 8000,   // how long a toast with buttons (Show, Undo) stays
+  msgFade: 300,      // and how long they take to fade
+  glideMin: 250,     // a scroll to a row takes 250ms, plus glidePerPx for each pixel,
+  glidePerPx: 0.12,  // up to glideMax: the time follows the distance, but a long way
+  glideMax: 650,     // across the page still arrives quickly instead of a long ride
+  foldEase: "cubic-bezier(.4, 0, .2, 1)",   // standard: speeds up, then settles
+  slideEase: "cubic-bezier(.2, .8, .2, 1)", // decelerate: arrives gently
+  fadeEase: "ease-out",
+};
+Object.entries({ "--motion-pop": `${MOTION.pop}ms ${MOTION.fadeEase}`,
+                 "--motion-slide": `${MOTION.slide}ms ${MOTION.slideEase}`,
+                 "--motion-state": `${MOTION.fadeIn}ms ${MOTION.fadeEase}`,
+                 "--motion-flash": `${MOTION.flash}ms ${MOTION.fadeEase}`,
+                 "--motion-msg-fade": `${MOTION.msgFade}ms` })
+  .forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
+// A working day is about 8 hours (40 a week over 5 days). Days outside 6–10 hours are
+// flagged in amber, not red: they can be right (a half day, a late release), so they only
+// ask for a second look. Hours already exported for the day count too.
+const DAY_TARGET = 8 * 60, DAY_LOW = 6 * 60, DAY_HIGH = 10 * 60;
+
+const toMin = (h) => (HOURS.test(h || "") ? +h.slice(0, 2) * 60 + +h.slice(3) : 0);
+const fmtLong = (m) => (m >= 60 ? `${Math.floor(m / 60)}h` + (m % 60 ? ` ${m % 60}m` : "") : `${m}m`);
+const fmt = (m) => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+
+// ---------- theme ----------
+function setTheme(t) {
+  if (t === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  document.cookie = `worklog-theme=${t}; path=/; max-age=31536000; SameSite=Strict`;
+  document.querySelectorAll(".theme button").forEach((b) =>
+    b.setAttribute("aria-pressed", String(b.dataset.theme === t)));
+}
+document.querySelectorAll(".theme button").forEach((b) => { b.onclick = () => setTheme(b.dataset.theme); });
+setTheme(savedTheme());
+
+// ---------- helpers ----------
+// A day's logged minutes per team, from each row's hours (so overlapping rows each count,
+// and the teams add up to the day total). Client teams first, then Other, then no team.
+function teamTotals(idx) {
+  const m = new Map();
+  idx.forEach((i) => { const t = state.rows[i].team || ""; m.set(t, (m.get(t) || 0) + toMin(state.rows[i].hours)); });
+  const rank = (t) => (!t ? 2 : t.startsWith("Other") ? 1 : 0);
+  return [...m].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
+}
+const teamName = (t) => (t ? t.split(" - ")[0] : "No team yet");
+const byDay = (a, b) => (!a ? 1 : !b ? -1 : a.localeCompare(b));  // dates in order, no date last
+function teamColor(team) {
+  if (!team) return "var(--team-none)";
+  if (team.startsWith("Other")) return "var(--team-2)";
+  return "var(--team-1)";
+}
+
+// "10:30–11:48, 12:08–1:10" → [[630, 708], [728, 790]]. Read as the script reads them
+// (worklog.py to_minutes): bare 10–11 is morning, 12 noon, 1–9 afternoon; "am"/"pm" make a
+// time exact; 13–23 is 24-hour; "+1" is past midnight on this row's day (1440 and up). An
+// end that reads earlier than its start wraps: to the evening ("9:30–10:15"), or past
+// midnight when the end is exact ("11:30pm–12:45am").
+function parseSpan(text) {
+  const read = (t) => {
+    const m = /^(\d{1,2}):([0-5]\d)\s*(am|pm)?\s*(\+1)?$/i.exec(t.trim());
+    if (!m) return null;
+    let h = +m[1];
+    if (m[3]) h = (h % 12) + (m[3].toLowerCase() === "pm" ? 12 : 0);
+    else if (h >= 1 && h <= 9) h += 12;
+    return { at: h * 60 + +m[2] + (m[4] ? 1440 : 0), exact: !!(m[3] || m[4] || +m[1] === 0 || +m[1] >= 13) };
+  };
+  return (text || "").split(",").map((p) => p.trim().split(/\s*[–-]\s*/)).filter((p) => p.length === 2)
+    .map(([x, y]) => [read(x), read(y)]).filter(([a, b]) => a && b)
+    .map(([a, b]) => [a.at, b.at < a.at ? b.at + (b.exact ? 1440 : 720) : b.at]).filter(([a, b]) => b > a);
+}
+
+// Minutes → a clock time parseSpan reads back the same (as worklog.py fmt_clock): bare
+// 12-hour from 10am to 9:59pm, am/pm outside that, "+1" past midnight.
+function fmtClock(m) {
+  const day = Math.floor(m / 1440), rest = m % 1440, h = Math.floor(rest / 60);
+  let t = `${(h + 11) % 12 + 1}:${String(rest % 60).padStart(2, "0")}`;
+  if (day || rest < 600 || rest >= 1320) t += h < 12 ? "am" : "pm";
+  return t + (day ? "+1" : "");
+}
+// Keep a row's clock time in step with its hours, so the timeline shows what's logged.
+// The notes' time and the hours it gave are kept (r.notesSpan, r.notesHours) the first time
+// the hours change, and the span is refitted from them each time by the change in hours:
+// more hours move the last range's end later, fewer take minutes off the end (across
+// ranges if needed). Working from the change, not the span's length, keeps breaks inside
+// a range (lunch, prayers) and the 5-minute rounding out of it. Hours back at the notes'
+// value give back the notes' text exactly. `before` is the hours before this change.
+const spanMinutes = (span) => parseSpan(span).reduce((a, [x, y]) => a + y - x, 0);
+function fitSpan(r, mins, before) {
+  if (r.notesSpan == null) {
+    if (!r.span || !parseSpan(r.span).length) return;
+    r.notesSpan = r.span;
+    r.notesHours = before;
+  }
+  const ranges = parseSpan(r.notesSpan), from = toMin(r.notesHours);
+  if (mins == null || mins <= 0 || !from) return;
+  let diff = mins - from;
+  if (diff === 0) r.span = r.notesSpan;
+  else {
+    if (diff > 0) ranges[ranges.length - 1][1] += diff;
+    while (diff < 0 && ranges.length) {
+      const last = ranges[ranges.length - 1], len = last[1] - last[0];
+      if (len + diff > 0 || ranges.length === 1) { last[1] = Math.max(last[0] + 1, last[1] + diff); diff = 0; }
+      else { diff += len; ranges.pop(); }
+    }
+    r.span = ranges.map(([a, b]) => `${fmtClock(a)}–${fmtClock(b)}`).join(", ");
+  }
+  if (r.span === r.notesSpan) { delete r.notesSpan; delete r.notesHours; }
+  const label = document.querySelector(`.row[data-i="${state.rows.indexOf(r)}"] .meta .span`);
+  if (label) {
+    label.textContent = r.span;
+    label.dataset.tip = r.notesSpan ? `Moved to match the hours. Your notes said ${r.notesSpan}.` : "Time from your notes";
+  }
+}
+
+function rowErrors(r) {
+  const e = {};
+  if (!DATE.test(r.date || "")) e.date = 1;
+  if (!HOURS.test(r.hours || "") || r.hours === "00:00") e.hours = 1;
+  if (!state.teams[r.team]) e.team = 1;
+  else if (!state.teams[r.team].includes(r.tag)) e.tag = 1;
+  const desc = (r.description || "").trim();
+  if (!desc || desc.length > MAX_DESC || /[\r\n]/.test(desc)) e.description = 1;
+  return e;
+}
+
+function el(tag, props = {}, kids = []) {
+  const n = Object.assign(document.createElement(tag), props);
+  kids.forEach((k) => n.append(k));
+  return n;
+}
+
+function dayLabel(d) {
+  if (!DATE.test(d)) return "No date";
+  return new Date(d + "T12:00:00").toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+}
+
+// Searchable dropdown: type to filter, arrows to move, Enter or click to pick, Esc to undo.
+// Only a listed option (or nothing) can be picked; anything else reverts on blur.
+function combo(options, current, placeholder, onPick) {
+  // size: 1 keeps the input's natural width small, so the column widths decide it.
+  const input = el("input", { value: current(), placeholder, autocomplete: "off", spellcheck: false, size: 1,
+                              title: current() });
+  input.setAttribute("role", "combobox");
+  const list = el("ul", { hidden: true });
+  list.setAttribute("role", "listbox");
+  let shown = [], active = -1;
+
+  const draw = (query) => {
+    const q = query.trim().toLowerCase();
+    shown = options.filter((o) => o.toLowerCase().includes(q));
+    active = shown.length ? Math.max(0, shown.indexOf(current())) : -1;
+    if (q) active = shown.length ? 0 : -1;
+    list.replaceChildren(...(shown.length ? shown.map((o, i) => {
+      const li = el("li", { textContent: o, className: i === active ? "active" : "" });
+      li.setAttribute("role", "option");
+      li.onmousedown = (e) => { e.preventDefault(); pick(o); };
+      return li;
+    }) : [el("li", { className: "empty", textContent: "No matches" })]));
+    list.hidden = false;
+    list.children[active]?.scrollIntoView({ block: "nearest" });
+  };
+  const move = (step) => {
+    if (!shown.length) return;
+    list.children[active]?.classList.remove("active");
+    active = (active + step + shown.length) % shown.length;
+    list.children[active].classList.add("active");
+    list.children[active].scrollIntoView({ block: "nearest" });
+  };
+  const close = () => { list.hidden = true; };
+  const pick = (o) => {
+    input.value = input.title = o;
+    close();
+    if (o !== current()) onPick(o);
+  };
+
+  input.addEventListener("focus", () => { input.select(); draw(""); });
+  input.addEventListener("mousedown", () => { if (document.activeElement === input && list.hidden) draw(""); });
+  input.addEventListener("input", () => draw(input.value));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); list.hidden ? draw("") : move(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); list.hidden ? draw("") : move(-1); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      if (!list.hidden && active >= 0) pick(shown[active]);
+    } else if (e.key === "Escape") { input.value = current(); close(); }
+    else if (e.key === "Tab" && !list.hidden && active >= 0 && input.value !== current()) pick(shown[active]);
+  });
+  input.addEventListener("blur", () => {
+    close();
+    const typed = input.value.trim();
+    const exact = options.find((o) => o.toLowerCase() === typed.toLowerCase());
+    if (!typed) pick("");
+    else if (exact) pick(exact);
+    else input.value = current();
+  });
+  return [el("div", { className: "combo" }, [input, list]), input];
+}
+
+// A date field that opens the calendar on click, like a date picker should.
+function datePicker(r, onChange) {
+  const input = el("input", { type: "date", value: r.date || "", title: "Move this row to another day" });
+  const open = () => { try { input.showPicker(); } catch (e) { /* older browsers: native behaviour */ } };
+  input.addEventListener("click", (e) => { e.preventDefault(); open(); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+  input.addEventListener("change", () => onChange(input.value));
+  return input;
+}
+
+// Durations as people type them: "1:30", "130" and "01:30" are H:MM; "1.5", "2" and "1.5h" are
+// hours; "90", "45m" and "90 min" are minutes; "1h30", "1h 30m" mix both. Returns minutes or null.
+function parseDuration(text) {
+  const t = (text || "").trim().toLowerCase().replace(/\s+/g, "");
+  if (!t) return null;
+  let m;
+  if ((m = /^(\d{1,2}):(\d{1,2})$/.exec(t))) return +m[2] < 60 ? +m[1] * 60 + +m[2] : null;
+  if ((m = /^(\d{1,2})(\d{2})$/.exec(t))) return +m[2] < 60 ? +m[1] * 60 + +m[2] : null;
+  if ((m = /^(\d+(?:\.\d+)?)h(?:(\d{1,2})m?)?$/.exec(t))) return Math.round(+m[1] * 60) + (+m[2] || 0);
+  if ((m = /^(\d+)(?:m|min|mins)$/.exec(t))) return +m[1];
+  if ((m = /^\d*\.\d+$/.exec(t))) return Math.round(+t * 60);
+  if ((m = /^\d+$/.exec(t))) return +t < 10 ? +t * 60 : +t;
+  return null;
+}
+
+// The hours field: type a duration in any of the forms above, use ↑/↓ for 5 minutes (Shift: 15),
+// or click it for a picker with quick picks, hour and minute columns, and the time from the notes.
+function durationPicker(r, input) {
+  const box = el("div", { className: "dur" });
+  const pop = el("div", { className: "dur-pop", hidden: true });
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", "Pick a duration");
+  const set = (mins, close) => {
+    mins = Math.max(0, Math.min(mins, 24 * 60 - 1));
+    const before = r.hours;
+    input.value = r.hours = fmt(mins);
+    fitSpan(r, mins, before);
+    dirty = true;
+    refresh();
+    if (close) pop.hidden = true; else draw();
+  };
+  const btn = (text, cls, onPick, title) => {
+    const b = el("button", { type: "button", className: cls, textContent: text, tabIndex: -1 });
+    if (title) b.title = title;
+    b.onmousedown = (e) => { e.preventDefault(); onPick(); };  // keep focus in the field
+    return b;
+  };
+  const draw = () => {
+    const cur = parseDuration(input.value) ?? 0;
+    const h = Math.floor(cur / 60), mm = cur % 60;
+    const kids = [];
+    const said = r.notesSpan ?? r.span;
+    const notes = parseSpan(said).reduce((a, [x, y]) => a + y - x, 0);
+    if (notes) {
+      kids.push(el("div", { className: "dur-notes" }, [
+        el("span", { textContent: `From your notes: ${said} = ${fmt(notes)}` }),
+        btn("Use", "dur-use", () => set(notes, true)),
+      ]));
+    }
+    kids.push(el("div", { className: "dur-chips" },
+      [15, 30, 45, 60, 90, 120].map((m) => btn(fmt(m), "chip" + (m === cur ? " on" : ""), () => set(m, true)))));
+    const mins = [...new Set([...Array(12).keys()].map((i) => i * 5).concat(mm))].sort((a, b) => a - b);
+    const col = (label, values, on, pick, show) => el("div", { className: "dur-col" }, [
+      el("div", { className: "dur-label", textContent: label }),
+      el("div", { className: "dur-list" }, values.map((v) => btn(show(v), v === on ? "on" : "", () => pick(v)))),
+    ]);
+    kids.push(el("div", { className: "dur-cols" }, [
+      col("Hours", [...Array(13).keys()], h, (v) => set(v * 60 + mm), (v) => String(v)),
+      col("Minutes", mins, mm, (v) => set(h * 60 + v), (v) => String(v).padStart(2, "0")),
+    ]));
+    kids.push(el("div", { className: "dur-hint",
+      textContent: "Or type 1.5, 90, 1h30 or 1:30. ↑ and ↓ change it by 5 minutes." }));
+    pop.replaceChildren(...kids);
+    pop.querySelectorAll(".dur-list .on").forEach((b) => b.scrollIntoView({ block: "nearest" }));
+  };
+  const open = () => { if (input.disabled) return; pop.hidden = false; draw(); };
+  const commit = () => {
+    const m = parseDuration(input.value);
+    if (m !== null && fmt(m) !== r.hours) set(m, false);
+    else if (m !== null) input.value = fmt(m);
+  };
+  input.addEventListener("click", () => (pop.hidden ? open() : null));
+  input.addEventListener("input", () => { if (!pop.hidden) draw(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const step = (e.shiftKey ? 15 : 5) * (e.key === "ArrowUp" ? 1 : -1);
+      const cur = parseDuration(input.value) ?? 0;
+      set(Math.round((cur + step) / Math.abs(step)) * Math.abs(step), false);
+    } else if (e.key === "Enter") { e.preventDefault(); commit(); pop.hidden = true; }
+    else if (e.key === "Escape") pop.hidden = true;
+  });
+  input.addEventListener("blur", () => { commit(); pop.hidden = true; });
+  box.append(input, pop);
+  return box;
+}
+
+// ---------- tooltips ----------
+// One shared tooltip for everything with a title or data-tip: it appears quickly, is styled
+// like the page, follows keyboard focus, and also explains disabled buttons.
+const tip = el("div", { id: "tip", hidden: true });
+tip.setAttribute("role", "tooltip");
+document.body.append(tip);
+let tipFor = null, tipTimer = 0;
+
+function tipText(n) {
+  if (n.title) { n.dataset.tip = n.title; n.removeAttribute("title"); }  // no native tooltip as well
+  return n.dataset.tip || "";
+}
+function showTip(n) {
+  const text = tipText(n);
+  if (!text) return hideTip();
+  tipFor = n;
+  tip.textContent = text;
+  tip.hidden = false;
+  const r = n.getBoundingClientRect(), t = tip.getBoundingClientRect(), gap = 8;
+  const above = r.top - t.height - gap >= 4;
+  tip.style.top = (above ? r.top - t.height - gap : r.bottom + gap) + "px";
+  tip.style.left = Math.max(8, Math.min(r.left + r.width / 2 - t.width / 2, innerWidth - t.width - 8)) + "px";
+  tip.dataset.side = above ? "top" : "bottom";
+  n.setAttribute("aria-describedby", "tip");
+}
+function hideTip() {
+  clearTimeout(tipTimer);
+  tipFor?.removeAttribute("aria-describedby");
+  tipFor = null;
+  tip.hidden = true;
+}
+const tipTarget = (e) => e.target.closest?.("[title], [data-tip]");
+document.addEventListener("pointerover", (e) => {
+  const n = tipTarget(e);
+  if (n === tipFor) return;
+  hideTip();
+  if (n && tipText(n)) { tipFor = n; tipTimer = setTimeout(() => showTip(n), 300); }
+});
+document.addEventListener("pointerout", (e) => {
+  if (tipFor && !tipFor.contains(e.relatedTarget)) hideTip();
+});
+document.addEventListener("focusin", (e) => {
+  const n = tipTarget(e) || e.target.closest?.(".tipwrap");
+  if (n && n.matches(":focus-visible") && tipText(n)) showTip(n); else hideTip();
+});
+document.addEventListener("focusout", hideTip);
+document.addEventListener("pointerdown", hideTip);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
+addEventListener("scroll", hideTip, { passive: true });
+
+// Mark a day as stuck while its heading is pinned (the day starts above the window).
+let stuckFrame = 0;
+function markStuck() {
+  stuckFrame = 0;
+  document.querySelectorAll("details.day").forEach((d) =>
+    d.classList.toggle("stuck", d.open && d.getBoundingClientRect().top < 0));
+}
+addEventListener("scroll", () => { stuckFrame ||= requestAnimationFrame(markStuck); }, { passive: true });
+
+// ---------- render ----------
+function buildRow(r, i) {
+  const bind = (input, key) => {
+    input.addEventListener("input", () => {
+      const before = r[key];
+      r[key] = input.value;
+      dirty = true;
+      if (key === "hours") fitSpan(r, parseDuration(input.value), before);
+      refresh();
+    });
+    input.disabled = closed;
+    input.dataset.key = key;
+    return input;
+  };
+  const dropdown = (key, options, placeholder) => {
+    const [wrap, input] = combo(options, () => r[key] || "", placeholder, (v) => {
+      r[key] = v;
+      dirty = true;
+      if (key !== "team") return refresh();
+      if (!(state.teams[r.team] || []).includes(r.tag)) r.tag = "";
+      render({ flash: r });  // the tag options and the row colour depend on the team
+    });
+    input.disabled = closed;
+    input.dataset.key = key;
+    input.setAttribute("aria-label", key === "team" ? "Team" : "Tag");
+    return wrap;
+  };
+
+  const hours = bind(el("input", { className: "hours", value: r.hours || "", placeholder: "HH:MM" }), "hours");
+  hours.setAttribute("aria-label", "Hours");
+  const hoursBox = durationPicker(r, hours);
+  const desc = bind(el("input", { className: "desc", value: r.description || "", placeholder: "What did you do?" }),
+                    "description");
+  desc.setAttribute("aria-label", "Description");
+
+  const date = datePicker(r, (v) => moveRow(r, v));
+  date.disabled = closed;
+  date.dataset.key = "date";
+
+  const meta = el("div", { className: "meta" });
+  if (r.span) meta.append(el("span", { className: "span", textContent: r.span,
+    title: r.notesSpan ? `Moved to match the hours. Your notes said ${r.notesSpan}.` : "Time from your notes" }));
+  meta.append(date);
+  if (r.calendar) meta.append(el("span", { className: "badge", textContent: "Google Calendar" }));
+  (r.warnings || []).filter((w) => w !== LONG)
+    .forEach((w) => meta.append(el("span", { className: "warn", textContent: "⚠ " + w })));
+  meta.append(el("span", { className: "warn long", textContent: "⚠ Over 2 hours: split it into smaller tasks", hidden: true }));
+  const note = bind(el("input", { className: "note", value: r.note || "", placeholder: "Note for Claude…" }), "note");
+  note.setAttribute("aria-label", "Note for Claude");
+  meta.append(note);
+  const keep = el("input", { type: "checkbox", checked: !!r.remember, disabled: closed });
+  keep.addEventListener("change", () => { r.remember = keep.checked; dirty = true; refresh(); });
+  const from = r.original && r.original !== r.description ? ` (matches “${r.original}”)` : "";
+  meta.append(el("label", { className: "remember",
+    title: "Next time, entries with this text get this row's team, tag and title" + from }, [
+    keep, el("span", { textContent: "Remember for next time" }),
+  ]));
+
+  const del = el("button", { className: "x", textContent: "✕", title: "Remove row", disabled: closed });
+  del.setAttribute("aria-label", "Remove row");
+  // Removing works like a keyed list: only this row leaves, nothing is rebuilt. It fades
+  // out where it is, then folds shut so the rows below slide up into its place, then the
+  // indices, totals and timeline are brought up to date.
+  del.onclick = async () => {
+    del.disabled = true;
+    // The day's only row takes its day with it: fold the whole day away, not just the row.
+    const alone = !row.nextElementSibling && !row.previousElementSibling;
+    await foldOut(alone ? row.closest("details.day") : row);
+    removeRow(row);
+  };
+
+  const row = el("div", { className: "row" }, [
+    el("div", {}, [hoursBox]),
+    el("div", { className: "desc-cell" }, [desc, el("div", { className: "chars", ariaLive: "polite" })]),
+    el("div", { className: "team-cell" }, [dropdown("team", Object.keys(state.teams), "Team…")]),
+    el("div", { className: "tag-cell" }, [dropdown("tag", state.teams[r.team] || [], r.team ? "Tag…" : "Pick a team first")]),
+    el("div", { className: "del-cell" }, [del]),
+    meta,
+  ]);
+  row.dataset.i = i;
+  row.__row = r;
+  row.style.setProperty("--c", teamColor(r.team));
+  return row;
+}
+
+const dayOf = (r) => (DATE.test(r.date || "") ? r.date : "");
+
+// Keyed-list changes: one row comes or goes, nothing else is rebuilt. Row elements know
+// their row object (__row), so indices are recomputed from it afterwards.
+const BOX = ["height", "paddingTop", "paddingBottom", "marginTop", "marginBottom", "borderTopWidth", "borderBottomWidth"];
+const boxOf = (row) => {
+  const cs = getComputedStyle(row), o = {};
+  BOX.forEach((k) => { o[k] = cs[k]; });
+  o.height = row.offsetHeight + "px";
+  return o;
+};
+const shutBox = Object.fromEntries(BOX.map((k) => [k, "0px"]));
+
+// Leaving: fade out in place, then fold shut so the rows below slide up into the gap.
+async function foldOut(row) {
+  if (calm()) return;
+  row.style.overflow = "hidden";
+  row.style.pointerEvents = "none";
+  await row.animate([{ opacity: 1 }, { opacity: 0 }], { duration: MOTION.fadeOut, easing: MOTION.fadeEase, fill: "forwards" }).finished.catch(() => {});
+  await row.animate([{ ...boxOf(row), opacity: 0 }, { ...shutBox, opacity: 0 }],
+                    { duration: MOTION.fold, easing: MOTION.foldEase, fill: "forwards" }).finished.catch(() => {});
+}
+// Arriving: the reverse. Shut at first, scroll its spot into view if it's off screen and
+// wait for the scroll to stop, then open the space (the rows below slide down) and fade in.
+async function foldIn(row, { scroll = true } = {}) {
+  if (calm()) { if (scroll) row.scrollIntoView({ block: "nearest" }); return; }
+  const box = boxOf(row);
+  Object.assign(row.style, shutBox, { overflow: "hidden", opacity: "0" });
+  if (scroll) await reveal(row, parseFloat(box.height));
+  const open = row.animate([{ ...shutBox }, { ...box }], { duration: MOTION.fold, easing: MOTION.foldEase });
+  BOX.forEach((k) => { row.style[k] = ""; });
+  await open.finished.catch(() => {});
+  row.style.overflow = "";
+  // Near the end of the page there was no room to scroll to it until it opened: finish the
+  // job now, while it fades in.
+  if (scroll) reveal(row, row.offsetHeight);
+  await row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOTION.fadeIn, easing: MOTION.fadeEase, fill: "forwards" }).finished.catch(() => {});
+  row.style.opacity = "";
+  row.getAnimations().forEach((a) => a.cancel());
+}
+function reindex() {
+  document.querySelectorAll(".row").forEach((x) => { x.dataset.i = state.rows.indexOf(x.__row); });
+  document.querySelectorAll("details.day").forEach((d) => {
+    d.dataset.rows = [...d.querySelectorAll(".row")].map((x) => x.dataset.i).join(",");
+  });
+  refresh();
+}
+// Scroll so a row about to open (h px tall) will be fully on screen, below the pinned day
+// heading and above the bottom bar; resolve once the scroll has stopped.
+function reveal(row, h) {
+  // While its rows are on screen, the row's own day pins its heading and timeline at the top.
+  const day = row.closest("details.day");
+  const top = (day?.querySelector("summary")?.offsetHeight ?? 0) + (day?.querySelector(".day-pin")?.offsetHeight ?? 0) + 12;
+  const bottom = innerHeight - document.querySelector(".bar").offsetHeight - 12;
+  const at = row.getBoundingClientRect().top;
+  if (at >= top && at + h <= bottom) return Promise.resolve();
+  const by = at < top ? at - top : Math.min(at - top, at + h - bottom + (bottom - top - h) / 2);
+  return glideTo(scrollY + by);
+}
+// Scroll the window to y, easing in and out over a time set by the distance (MOTION.glide*).
+// Resolves when it arrives, or straight away if you scroll yourself meanwhile.
+function glideTo(y) {
+  const from = scrollY, max = document.documentElement.scrollHeight - innerHeight;
+  const d = Math.max(0, Math.min(max, y)) - from;
+  if (calm() || Math.abs(d) < 2) { window.scrollTo({ top: from + d, behavior: "instant" }); return Promise.resolve(); }
+  const ms = Math.min(MOTION.glideMax, MOTION.glideMin + Math.abs(d) * MOTION.glidePerPx);
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    let stop = false;
+    const cut = () => { stop = true; };
+    const kinds = ["wheel", "touchstart", "keydown", "mousedown"];
+    kinds.forEach((k) => addEventListener(k, cut, { once: true, passive: true }));
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / ms);
+      const e = p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2;
+      if (!stop) window.scrollTo({ top: from + d * e, behavior: "instant" });
+      if (p < 1 && !stop) return requestAnimationFrame(step);
+      kinds.forEach((k) => removeEventListener(k, cut));
+      resolve();
+    };
+    requestAnimationFrame(step);
+  });
+}
+const followRow = (row) => reveal(row, row.offsetHeight);
+
+function removeRow(row) {
+  const r = row.__row;
+  const sib = row.nextElementSibling || row.previousElementSibling;
+  state.rows.splice(state.rows.indexOf(r), 1);
+  dirty = true;
+  if (!sib) { removeDay(row.closest("details.day")); return; }  // the day's last row: the day goes too
+  row.remove();
+  reindex();
+  sib.querySelector(".x")?.focus({ preventScroll: true });  // keyboard focus was on the removed ✕
+}
+
+// A day whose last row went (already folded away by the caller) leaves without a rebuild.
+// With one day at a time, the day after it (or before, at the end) folds open in its place,
+// so the page is never left with every day shut.
+function removeDay(day) {
+  const next = day.nextElementSibling?.matches("details.day") ? day.nextElementSibling
+             : day.previousElementSibling?.matches("details.day") ? day.previousElementSibling : null;
+  const wasOpen = day.open;
+  openDays?.delete(day.dataset.date);
+  day.remove();
+  if (!next) { render(); return; }  // no days left: the empty state
+  $("alldays").hidden = document.querySelectorAll("details.day").length < 2;
+  reindex();
+  if (oneDay && wasOpen && !toggling) {
+    toggling = true;
+    foldDays([[next, true]], next.querySelector("summary")).then(() => { toggling = false; });
+  }
+  next.querySelector("summary").focus({ preventScroll: true });
+}
+
+// Put row object r (already in state.rows) into its day's list, in time order. Returns the
+// new element, or null when its day isn't on the page and open: then the caller rebuilds.
+function insertRow(r) {
+  const day = [...document.querySelectorAll("details.day")].find((d) => d.dataset.date === dayOf(r));
+  if (!day || !day.open) return null;
+  const startOf = (o) => parseSpan(o.span)[0]?.[0] ?? 1e9;
+  const list = day.querySelector(".rows");
+  const row = buildRow(r, state.rows.indexOf(r));
+  const after = [...list.children].find((x) => startOf(x.__row) > startOf(r));
+  list.insertBefore(row, after || null);
+  reindex();
+  return row;
+}
+
+// Moving a row to another day keeps you where you are: the row folds out here, lands in
+// its new day (animated only if that's on screen), and a toast offers Show and Undo.
+// Following it would mean flying across the page, which is disorienting.
+// Each moved row gets its own toast (see toast()).
+async function moveRow(r, date, { quiet = false } = {}) {
+  const old = document.querySelector(`.row[data-i="${state.rows.indexOf(r)}"]`);
+  const fromDate = r.date, fromDay = dayOf(r);
+  r.date = date;
+  dirty = true;
+  if (dayOf(r) === fromDay || !old) { render({ flash: r }); return; }
+  const days = [...document.querySelectorAll("details.day")];
+  const target = days.find((d) => d.dataset.date === dayOf(r));
+  const lastInDay = !old.nextElementSibling && !old.previousElementSibling;
+  // The day's only row going to a day that isn't on the page yet and would sit in the same
+  // place: keep the block and only rename it, so nothing on the page moves.
+  const others = days.map((d) => d.dataset.date).filter((d) => d !== fromDay);
+  const place = (d) => others.filter((o) => byDay(o, d) < 0).length;
+  if (lastInDay && !target && place(fromDay) === place(dayOf(r))) {
+    if (openDays.delete(fromDay)) openDays.add(dayOf(r));
+    render({ flash: r });
+    const name = document.querySelector(`details.day[data-date="${dayOf(r)}"] .day-name strong`);
+    if (name && !calm()) name.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
+                                      { duration: MOTION.appear, easing: MOTION.fadeEase });
+  } else {
+    await foldOut(lastInDay ? old.closest("details.day") : old);  // an emptied day folds away too
+    if (target?.open && !lastInDay) {
+      old.remove();
+      settleIn(insertRow(r));
+    } else {
+      // Its day is closed or new, or the old day emptied: rebuild in place. A new day opens
+      // in "all days" mode; with one day at a time it arrives closed, and you stay put.
+      if (!target && !oneDay) openDays.add(dayOf(r));
+      render();
+      if (!target) await settleIn(document.querySelector(`details.day[data-date="${dayOf(r)}"]`));
+    }
+    // Nothing is left where you were: take you to the row, as Show would.
+    if (lastInDay) await showRow(r);
+  }
+  if (quiet) return;
+  // One toast per row: moving it again replaces its toast, and Undo still goes back to
+  // the date it had before the first of those moves.
+  toast(`Moved to ${dayLabel(dayOf(r))}.`, { fade: true, key: r, data: fromDate, actions: [
+    { label: "Show", run: () => showRow(r) },
+    { label: "Undo", primary: true, run: (from) => moveRow(r, from, { quiet: true }) },
+  ] });
+}
+// Animate something arriving only if it's on screen; off screen, it's simply there.
+function settleIn(node) {
+  if (!node) return Promise.resolve();
+  const b = node.getBoundingClientRect();
+  return b.bottom > 0 && b.top < innerHeight ? foldIn(node, { scroll: false }) : Promise.resolve();
+}
+// Show: each step moves, none jumps. With one day at a time, the open day folds shut first
+// (after gliding to its heading, if you're down in its rows); then the page glides to the
+// row's day, the day unfolds, and the row glides to the middle of the screen and glows.
+async function showRow(r, { glow = true } = {}) {
+  const day = document.querySelector(`details.day[data-date="${dayOf(r)}"]`);
+  if (!day) return;
+  if (!day.open) {
+    const cur = oneDay && [...document.querySelectorAll("details.day")].find((x) => x.open);
+    if (cur) {
+      const top = cur.getBoundingClientRect().top;
+      if (top < 0) await glideTo(scrollY + top - 12);
+      await setDayOpen(cur, false);
+    }
+    const top = day.getBoundingClientRect().top;
+    if (top < 0 || top > innerHeight / 3) await glideTo(scrollY + top - 12);
+    await setDayOpen(day, true);
+  }
+  const row = document.querySelector(`.row[data-i="${state.rows.indexOf(r)}"]`);
+  if (!row) return;
+  const b = row.getBoundingClientRect();
+  await glideTo(scrollY + b.top + b.height / 2 - innerHeight / 2);
+  if (!glow) return;
+  row.classList.remove("flash");
+  void row.offsetWidth;  // restart the glow
+  row.classList.add("flash");
+}
+// Clicking a day's heading. With one day at a time, opening it folds the open day shut at
+// the same time, and the clicked heading holds still on screen while the days around it
+// change height. Closing a day you're scrolled down into glides to its heading first, so
+// it folds up under you instead of out of view.
+let toggling = false;  // one fold at a time: clicks during one are ignored
+async function toggleDay(day) {
+  if (toggling) return;
+  toggling = true;
+  const opening = !day.open;
+  const days = [...document.querySelectorAll("details.day")];
+  const others = opening && oneDay ? days.filter((x) => x.open && x !== day) : [];
+  if (!opening && day.getBoundingClientRect().top < 0) await glideTo(scrollY + day.getBoundingClientRect().top - 12);
+  await foldDays([[day, opening], ...others.map((x) => [x, false])], day.querySelector("summary"));
+  toggling = false;
+}
+// Fold several days at once ([[day, open], ...]), scrolling as they go so `anchor` holds
+// still on screen (as far as the page can scroll). Shared names let the browser keep one
+// day open by closing the rest at once: they're lifted while the days fold, and put back
+// after if one day at a time is on.
+async function foldDays(changes, anchor) {
+  const days = [...document.querySelectorAll("details.day")];
+  days.forEach((x) => x.removeAttribute("name"));
+  const at = anchor?.getBoundingClientRect().top;
+  let hold = !!anchor && !calm();
+  const keep = () => {
+    if (!hold) return;
+    const dy = anchor.getBoundingClientRect().top - at;
+    if (Math.abs(dy) > 0.5) window.scrollBy({ top: dy, behavior: "instant" });
+    requestAnimationFrame(keep);
+  };
+  requestAnimationFrame(keep);
+  await Promise.all(changes.map(([d, open]) => setDayOpen(d, open)));
+  hold = false;
+  if (oneDay) days.forEach((x) => { x.name = "days"; });
+}
+// A day's heading measurements and timeline, drawn when it opens.
+function drawDay(day) {
+  day.style.setProperty("--head-h", day.querySelector("summary").offsetHeight + "px");
+  drawTimeline(day.querySelector(".timeline"), day.dataset.rows.split(",").filter(Boolean).map(Number));
+}
+// Open or close a day by folding it: its height eases between the heading alone and the
+// whole day, and the days below slide with it. A taller day takes a little longer.
+async function setDayOpen(day, open) {
+  if (day.open === open) return;
+  day.__steer = true;
+  if (calm()) { day.open = open; return; }
+  const shut = day.querySelector("summary").offsetHeight + (day.offsetHeight - day.clientHeight);
+  if (open) { day.open = true; drawDay(day); }
+  const full = day.offsetHeight;
+  const ms = Math.min(MOTION.glideMax, MOTION.fold + (full - shut) * 0.1);
+  day.style.overflow = "hidden";
+  const from = open ? shut : full, to = open ? full : shut;
+  await day.animate([{ height: from + "px" }, { height: to + "px" }], { duration: ms, easing: MOTION.foldEase }).finished.catch(() => {});
+  day.style.overflow = "";
+  if (!open) day.open = false;
+  markStuck();
+}
+
+// render() rebuilds every day from scratch, so the browser loses the rows it would keep in
+// place and the page jumps. Before rebuilding, note the rows on screen (by row object, which
+// survives index changes) and where the first one sat; afterwards, scroll so the first of
+// them still on the page sits there again. A deleted row hands its place to the next one.
+function screenAnchor() {
+  const pinned = document.querySelector("details.day[open] .day-pin")?.getBoundingClientRect().bottom ?? 0;
+  const rows = [...document.querySelectorAll(".row")]
+    .filter((x) => x.getBoundingClientRect().bottom > Math.max(pinned, 0));
+  if (!rows.length) return null;
+  return { objs: rows.map((x) => state.rows[+x.dataset.i]), top: rows[0].getBoundingClientRect().top,
+           first: state.rows[+rows[0].dataset.i] };
+}
+function restoreAnchor(a) {
+  if (!a) return;
+  for (const obj of a.objs) {
+    const i = state.rows.indexOf(obj);
+    const row = i < 0 ? null : document.querySelector(`.row[data-i="${i}"]`);
+    if (!row || !row.offsetParent) continue;  // gone, or inside a closed day
+    window.scrollBy(0, row.getBoundingClientRect().top - a.top);
+    return row;
+  }
+}
+
+// Motion for rebuilds (FLIP): rows on screen that moved slide from where they were, rows
+// that weren't there before fade in, and `flash` (a row object) glows. Rows off screen
+// aren't animated. Nothing moves for people who ask for reduced motion.
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+function rowRects() {
+  const m = new Map();
+  if (calm()) return m;
+  document.querySelectorAll(".row").forEach((x) => {
+    const b = x.getBoundingClientRect();
+    if (b.bottom > 0 && b.top < innerHeight && x.offsetParent) m.set(state.rows[+x.dataset.i], b.top);
+  });
+  return m;
+}
+let knownDays = {};  // the days on the page before the latest rebuild
+function animateRows(before, known, flash) {
+  if (calm()) return;
+  document.querySelectorAll(".row").forEach((x) => {
+    const obj = state.rows[+x.dataset.i];
+    if (obj === flash) x.classList.add("flash");
+    if (!x.offsetParent) return;
+    const b = x.getBoundingClientRect();
+    if (b.bottom < 0 || b.top > innerHeight) return;
+    if (before.has(obj)) {
+      const dy = before.get(obj) - b.top;
+      if (Math.abs(dy) > 1) x.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }],
+                                      { duration: MOTION.slide, easing: MOTION.slideEase });
+    } else if ((!known.has(obj) || obj === flash) && x.closest("details.day")?.dataset.date in knownDays) {
+      x.animate([{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }],
+                { duration: MOTION.appear, easing: MOTION.fadeEase });
+    }
+  });
+}
+
+function render({ flash } = {}) {
+  knownDays = Object.fromEntries([...document.querySelectorAll("details.day")].map((d) => [d.dataset.date, 1]));
+  const before = rowRects();
+  const known = new Set([...document.querySelectorAll(".row")].map((x) => x.__row));
+  const anchor = screenAnchor();
+  const groups = {};
+  state.rows.forEach((r, i) => (groups[dayOf(r)] = groups[dayOf(r)] || []).push(i));
+  const dates = Object.keys(groups).sort(byDay);
+  if (!openDays) {  // start on the first day that needs attention, else the first day
+    const bad = dates.find((d) => groups[d].some((i) => Object.keys(rowErrors(state.rows[i])).length));
+    openDays = new Set([bad ?? dates[0]]);
+  }
+  const all = $("alldays");
+  all.hidden = dates.length < 2;
+  const label = () => { all.textContent = oneDay ? "Show all days" : "One day at a time"; };
+  label();
+  all.onclick = async () => {
+    // Nothing is rebuilt: the days fold open or shut together, and the day you're looking
+    // at holds still while the others change height around it.
+    if (toggling) return;
+    toggling = true;
+    oneDay = !oneDay;
+    label();
+    const days = [...document.querySelectorAll("details.day")];
+    const open = days.filter((x) => x.open);
+    const bar = document.querySelector(".bar").getBoundingClientRect().top;
+    const onScreen = (x) => { const b = x.getBoundingClientRect(); return b.bottom > 0 && b.top < bar; };
+    const keep = open.find(onScreen) || open[0] || days[0];
+    await foldDays(days.map((x) => [x, oneDay ? x === keep : true]), keep);
+    // The next rebuild opens the days in openDays: keep it in step, or they'd close again.
+    openDays = new Set(days.filter((x) => x.open).map((x) => x.dataset.date));
+    toggling = false;
+  };
+  const start = (i) => parseSpan(state.rows[i].span)[0]?.[0] ?? 1e9;
+  $("days").replaceChildren(...dates.map((d) => {
+    const idx = groups[d].slice().sort((a, b) => start(a) - start(b) || a - b);
+    const add = el("button", { textContent: "+ Add row", disabled: closed });
+    add.onclick = () => addRow(d);
+    const summary = el("summary", { className: "day-toggle" }, [
+      el("span", { className: "chev" }),
+      el("span", { className: "day-name" }, [
+        el("strong", { textContent: dayLabel(d) }),
+        el("span", { className: "day-facts" }, [
+          el("span", { className: "rowcount" }), el("span", { className: "daystate" }),
+        ]),
+      ]),
+      el("span", { className: "day-sum", title: "Total hours logged for this day" }, [
+        el("span", { className: "day-total" }), el("span", { className: "muted day-note" }),
+        el("span", { className: "day-split", role: "img" }),
+      ]),
+    ]);
+    const day = el("details", { className: "day", open: openDays.has(d) }, [
+      summary,
+      el("div", { className: "day-pin" }, [el("div", { className: "exported" }), el("div", { className: "timeline" }),
+                                           el("div", { className: "legend" })]),
+      el("div", { className: "rows" }, idx.map((i) => buildRow(state.rows[i], i))),
+      el("div", { className: "add" }, [add]),
+    ]);
+    if (oneDay) day.name = "days";
+    // A click (or Enter/Space) on the heading folds the day open or shut instead of the
+    // browser's instant toggle.
+    summary.addEventListener("click", (e) => { e.preventDefault(); toggleDay(day); });
+    let wasOpen = day.open;
+    day.addEventListener("toggle", () => {
+      if (day.open) { openDays.add(d); drawDay(day); } else openDays.delete(d);
+      // A day built already open fires "toggle" once too: that one only draws, it mustn't
+      // scroll, or every rebuild (deleting a row, changing a team) would jump to the heading.
+      const changed = day.open !== wasOpen;
+      wasOpen = day.open;
+      // setDayOpen animates its own opening and closing, and places the page itself.
+      if (!changed || day.__steer) { day.__steer = false; return; }
+      // Closing the day above can leave this one starting above the window, so you'd land in
+      // the middle of its rows. Bring its heading to the top instead.
+      requestAnimationFrame(() => {
+        if (day.getBoundingClientRect().top < 0) day.scrollIntoView({ block: "start" });
+        markStuck();
+      });
+    });
+    day.dataset.date = d;
+    day.dataset.rows = idx.join(",");
+    return day;
+  }));
+  if (!state.rows.length) {
+    const add = el("button", { className: "primary", textContent: "+ Add row", disabled: closed });
+    add.onclick = () => addRow("");
+    $("days").append(el("section", { className: "day" }, [
+      el("div", { className: "day-toggle" }, [el("strong", { textContent: "No rows left" })]),
+      el("div", { className: "add" }, [add]),
+    ]));
+  }
+  refresh();
+  restoreAnchor(anchor);
+  animateRows(before, known, flash);
+}
+
+// The day's timeline: each row's clock time as a block, overlapping blocks on their own lane.
+function drawTimeline(box, idx) {
+  const items = [];
+  idx.forEach((i) => parseSpan(state.rows[i].span).forEach(([a, b]) => items.push({ i, a, b })));
+  box.hidden = !items.length;
+  if (!items.length) return;
+  const lo = Math.min(10 * 60, Math.floor(Math.min(...items.map((x) => x.a)) / 60) * 60);
+  const hi = Math.max(18 * 60, Math.ceil(Math.max(...items.map((x) => x.b)) / 60) * 60);
+  const lanes = [];
+  items.sort((x, y) => x.a - y.a).forEach((x) => {
+    let l = lanes.findIndex((end) => end <= x.a);
+    if (l < 0) { l = lanes.length; lanes.push(0); }
+    lanes[l] = x.b;
+    x.lane = l;
+  });
+  const pct = (m) => ((m - lo) / (hi - lo)) * 100;
+  const track = el("div", { className: "track" });
+  track.style.height = 8 + lanes.length * 16 + "px";
+  track.style.setProperty("--hour", `calc(100% / ${(hi - lo) / 60})`);
+  items.forEach((x) => {
+    const r = state.rows[x.i];
+    const b = el("button", { className: "block" + (r.calendar ? " cal" : ""),
+      title: `${r.description || "Untitled"}\n${r.hours || "no hours"}`, disabled: false });
+    b.setAttribute("aria-label", `${r.description || "Untitled"}, ${r.hours || "no hours"}`);
+    b.style.cssText = `left:${pct(x.a)}%;width:max(${pct(x.b) - pct(x.a)}%, 4px);top:${4 + x.lane * 16}px`;
+    b.style.setProperty("--c", teamColor(r.team));
+    b.onclick = () => focusRow(x.i);
+    b.onmouseenter = () => highlight(x.i, true);
+    b.onmouseleave = () => highlight(x.i, false);
+    track.append(b);
+  });
+  const ticks = el("div", { className: "ticks" });
+  for (let m = lo; m <= hi; m += 60) {
+    const h = (m / 60) % 24;  // past midnight the hours start again: 12am, 1am
+    const s = el("span", { textContent: (h % 12 || 12) + (h < 12 ? "am" : h === 12 ? "pm" : "") });
+    s.style.left = pct(m) + "%";
+    if (m === hi) s.style.transform = "translateX(-100%)";
+    ticks.append(s);
+  }
+  box.replaceChildren(track, ticks);
+  // Which colour is which team, for the teams this day has.
+  const legend = box.parentElement.querySelector(".legend");
+  if (legend) {
+    legend.replaceChildren(...teamTotals(idx).map(([t, mins]) => el("span", {}, [
+      el("i", { style: `--c:${teamColor(t)}` }), document.createTextNode(teamName(t)), el("b", { textContent: fmtLong(mins) }),
+    ])));
+  }
+}
+
+// The heading's team split. Segments are kept per team, so a change in hours eases their
+// widths instead of redrawing them. A day of one team is one full bar; no hours, no bar.
+function drawSplit(bar, idx, mins) {
+  const teams = teamTotals(idx).filter(([, m]) => m > 0);
+  const text = teams.map(([t, m]) => `${teamName(t)} ${fmtLong(m)} (${Math.round((m / mins) * 100)}%)`).join("\n");
+  if (!teams.length) { bar.replaceChildren(); bar.removeAttribute("aria-label"); delete bar.dataset.tip; return; }
+  const old = new Map([...bar.children].map((x) => [x.dataset.team, x]));
+  bar.replaceChildren(...teams.map(([t, m]) => {
+    const seg = old.get(t) || el("i");
+    seg.dataset.team = t;
+    seg.style.setProperty("--c", teamColor(t));
+    seg.style.setProperty("--w", m);
+    return seg;
+  }));
+  bar.dataset.tip = text;
+  bar.setAttribute("aria-label", "Hours by team: " + text.replaceAll("\n", ", "));
+}
+
+function highlight(i, on) {
+  document.querySelector(`.row[data-i="${i}"]`)?.classList.toggle("hot", on);
+  document.querySelectorAll(".block").forEach((b) => b.classList.remove("hot"));
+}
+
+// A timeline block: go to its row the way Show does, then put the cursor in its description.
+async function focusRow(i) {
+  const r = state.rows[i];
+  if (!r) return;
+  await showRow(r, { glow: false });
+  document.querySelector(`.row[data-i="${state.rows.indexOf(r)}"] .desc`)?.focus({ preventScroll: true });
+}
+
+function refresh() {
+  // Highlight problems without rebuilding inputs, so focus stays put while typing.
+  document.querySelectorAll(".row").forEach((row) => {
+    const r = state.rows[+row.dataset.i];
+    const errs = rowErrors(r);
+    row.querySelectorAll("[data-key]").forEach((n) => n.classList.toggle("bad", !!errs[n.dataset.key]));
+    row.querySelector(".long").hidden = r.calendar || toMin(r.hours) <= 120;
+    const n = (r.description || "").trim().length, chars = row.querySelector(".chars");
+    chars.textContent = `${n}/${MAX_DESC}`;
+    const desc = row.querySelector(".desc");
+    desc.dataset.tip = n > MAX_DESC ? `${n - MAX_DESC} characters over the portal's limit of ${MAX_DESC}` : "";
+    desc.setAttribute("aria-description", `${n} of ${MAX_DESC} characters`);
+    chars.className = "chars" + (n > MAX_DESC ? " over" : n > MAX_DESC - 50 ? " near" : "");
+  });
+  let total = 0;
+  document.querySelectorAll("details.day").forEach((sec) => {
+    const idx = sec.dataset.rows.split(",").filter(Boolean).map(Number);
+    const mins = idx.reduce((a, i) => a + toMin(state.rows[i].hours), 0);
+    total += mins;
+    const t = sec.querySelector(".day-total");
+    t.textContent = fmtLong(mins);
+    const bad = idx.filter((i) => Object.keys(rowErrors(state.rows[i])).length).length;
+    const st = sec.querySelector(".daystate");
+    st.textContent = bad ? `${bad} need${bad === 1 ? "s" : ""} attention` : "Ready";
+    st.className = "daystate " + (bad ? "attn-day" : "ok-day");
+    const prev = state.exported_dates[sec.dataset.date];
+    const day = mins + toMin(prev);
+    const low = day > 0 && day < DAY_LOW, high = day > DAY_HIGH;
+    const gap = fmtLong(Math.abs(day - DAY_TARGET));
+    const note = sec.querySelector(".day-note");
+    note.textContent = low ? `${gap} short of 8h` : high ? `${gap} over 8h` : "logged this day";
+    note.classList.toggle("off", low || high);
+    t.classList.toggle("off", low || high);
+    t.title = low ? `Under 6 hours${prev ? `, with the ${prev} already exported` : ""}: is anything missing?`
+      : high ? "Over 10 hours: check for overlapping rows counted twice" : "";
+    sec.querySelector(".exported").textContent = prev ? `${prev} was already exported for this day` : "";
+    sec.querySelector(".rowcount").textContent = `${idx.length} row${idx.length === 1 ? "" : "s"}`;
+    drawSplit(sec.querySelector(".day-split"), idx, mins);
+    if (sec.open) drawTimeline(sec.querySelector(".timeline"), idx);
+  });
+  const invalid = state.rows.map((r, i) => [i, Object.keys(rowErrors(r)).length]).filter(([, n]) => n);
+  $("count").textContent = `${state.rows.length} row${state.rows.length === 1 ? "" : "s"}, ${fmtLong(total)} logged in total`;
+  const noted = state.rows.filter((r) => (r.note || "").trim()).length;
+  const parts = [];
+  if (!closed) {
+    if (invalid.length) {
+      const b = el("button", { className: "attn", type: "button",
+        textContent: `${invalid.length} row${invalid.length > 1 ? "s need" : " needs"} attention` });
+      b.onclick = () => focusRow(invalid[0][0]);
+      parts.push(b);
+    } else if (state.rows.length) parts.push(el("span", { className: "ready", textContent: "Ready to export" }));
+    if (noted) parts.push(el("span", { textContent: `${noted} note${noted > 1 ? "s" : ""} for Claude` }));
+    if ((state.feedback || "").trim()) parts.push(el("span", { textContent: "General feedback for Claude" }));
+    if (dirty) parts.push(el("span", { textContent: "Unsaved changes" }));
+  }
+  $("status").replaceChildren(...parts);
+  $("finalize").disabled = closed || invalid.length > 0 || state.rows.length === 0;
+  $("cancel").disabled = closed;
+  $("discard").disabled = closed || !dirty;
+  $("save").disabled = closed || !dirty;
+  $("sendback").disabled = closed;
+  $("sendmore").disabled = closed;
+  // Each tip says what the button does, or why it can't be used yet.
+  const n = state.rows.length, rows = (k) => `${k} row${k === 1 ? "" : "s"}`;
+  const hasFeedback = !!(state.feedback || "").trim();
+  const tips = closed ? {} : {
+    finalize: invalid.length ? `Fix the ${rows(invalid.length)} that need attention first`
+      : n ? `Export all ${rows(n)} to a CSV in out/ and to Downloads as work-logs.csv, ready for the portal. They're added to exported.csv, so they're never exported twice.`
+      : "Add a row first",
+    save: dirty ? "Write your edits and notes to the draft without exporting. You can come back to it later."
+      : "Nothing to save: no changes since the last save",
+    sendback: noted || hasFeedback
+      ? "Save, close this page and have Claude rework " +
+        [noted && `the ${rows(noted)} with a note`, hasFeedback && "your general feedback"].filter(Boolean).join(" and ")
+      : "Write a Note for Claude on a row, or add general feedback for the whole draft",
+    sendmore: hasFeedback ? "Edit your general feedback for the whole draft" : "Add general feedback for the whole draft",
+    discard: dirty ? "Undo every change since the last save" : "No changes to discard",
+    cancel: "End this review without exporting anything" + (dirty ? ". Unsaved changes are lost." : ""),
+  };
+  ["finalize", "save", "sendback", "sendmore", "discard", "cancel"].forEach((id) => {
+    const wrap = $(id).parentElement;
+    wrap.dataset.tip = tips[id] || "";
+    if (tipFor === wrap) showTip(wrap);
+  });
+}
+
+// "ok" messages that leave the review open (saved, discarded) fade after a few seconds;
+// errors and the end-of-review messages stay.
+// In place of the browser's confirm(): a popover above the button that asked, so the
+// answer is a short move away and the question sits next to what it's about. Cancel has
+// focus; Esc or a click elsewhere cancels. Resolves true only for the confirm button.
+function ask(button, { title, text, yes, danger = false }) {
+  return new Promise((resolve) => {
+    const pop = $("cp");
+    $("cp-title").textContent = title;
+    $("cp-text").textContent = text;
+    $("cp-yes").textContent = yes;
+    $("cp-yes").className = danger ? "danger" : "primary";
+    pop.hidden = false;
+    const b = button.getBoundingClientRect(), w = pop.offsetWidth;
+    const left = Math.max(12, Math.min(b.left + b.width / 2 - w / 2, innerWidth - w - 12));
+    pop.style.left = left + "px";
+    pop.style.bottom = innerHeight - b.top + 12 + "px";
+    pop.style.setProperty("--arrow", Math.max(10, Math.min(w - 22, left + w - (b.left + b.width / 2) - 6)) + "px");
+    button.setAttribute("aria-expanded", "true");
+    $("cp-no").focus();
+    const done = (v) => {
+      pop.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", outside, true);
+      pop.removeEventListener("keydown", keys);
+      $("cp-yes").onclick = $("cp-no").onclick = null;
+      if (!v) button.focus({ preventScroll: true });
+      resolve(v);
+    };
+    const outside = (e) => {
+      if (pop.contains(e.target)) return;
+      // A second click on the same button closes the popover rather than reopening it.
+      if (button.contains(e.target)) document.addEventListener("click", (c) => c.stopPropagation(), { capture: true, once: true });
+      done(false);
+    };
+    const keys = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
+    $("cp-yes").onclick = () => done(true);
+    $("cp-no").onclick = () => done(false);
+    document.addEventListener("pointerdown", outside, true);
+    pop.addEventListener("keydown", keys);
+  });
+}
+
+// Errors stay in one box until the next message replaces them. Everything else is a toast.
+function show(kind, text, opts = {}) {
+  if (kind !== "err") { hideMsg(); return toast(text, opts); }
+  const m = $("msg");
+  m.className = "msg err";
+  m.textContent = text;
+  m.style.bottom = document.querySelector(".bar").offsetHeight + 12 + "px";
+}
+function hideMsg() {
+  const m = $("msg");
+  if (!m.classList.contains("err") || m.classList.contains("fading")) return;
+  m.classList.add("fading");
+  setTimeout(() => { m.className = "msg"; m.textContent = ""; }, MOTION.msgFade);
+}
+
+// A toast joins the stack at the bottom and slides up from there; the ones above make room.
+// It fades on its own after a while (longer with buttons), and none fade while the pointer
+// or focus is on the stack. Past MAX_TOASTS the oldest goes. `key` replaces the live toast
+// with the same key (a row moved again), passing its `data` on.
+const MAX_TOASTS = 3;
+function toast(text, { fade = false, actions = [], key, data } = {}) {
+  const box = $("toasts");
+  box.style.bottom = document.querySelector(".bar").offsetHeight + 4 + "px";
+  const live = () => [...box.children].filter((t) => !t.__gone);
+  const prior = key && live().find((t) => t.__key === key);
+  const t = el("div", { className: "toast" });
+  t.__key = key;
+  t.__data = prior ? prior.__data : data;
+  const close = el("button", { type: "button", className: "toast-close", textContent: "✕", title: "Dismiss" });
+  close.setAttribute("aria-label", "Dismiss");
+  close.onclick = () => dropToast(t);
+  t.append(el("span", { className: "toast-text", textContent: text }));
+  if (actions.length) t.append(el("span", { className: "toast-actions" }, actions.map(({ label, run, primary }) => {
+    const b = el("button", { type: "button", textContent: label, className: primary ? "primary-action" : "" });
+    b.onclick = () => { dropToast(t); run(t.__data); };
+    return b;
+  })));
+  t.append(close);
+  const tops = new Map(live().map((x) => [x, x.getBoundingClientRect().top]));
+  // A replaced toast goes; its successor is the newest, so it joins at the bottom.
+  if (prior) { prior.__gone = true; clearTimeout(prior.__timer); prior.remove(); tops.delete(prior); }
+  box.append(t);
+  if (!calm()) {
+    tops.forEach((top, x) => {
+      const dy = top - x.getBoundingClientRect().top;
+      if (dy) x.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: MOTION.slide, easing: MOTION.slideEase });
+    });
+    t.animate([{ opacity: 0, transform: "translateY(16px)" }, { opacity: 1, transform: "none" }],
+              { duration: MOTION.slide, easing: MOTION.slideEase });
+  }
+  live().slice(0, -MAX_TOASTS).forEach((x) => dropToast(x));
+  t.__wait = fade ? (actions.length ? MOTION.toastShow : MOTION.msgShow) : 0;
+  t.__start = () => { clearTimeout(t.__timer); if (t.__wait) t.__timer = setTimeout(() => dropToast(t), t.__wait); };
+  if (!box.matches(":hover, :focus-within")) t.__start();
+  box.onmouseenter = box.onfocusin = () => live().forEach((x) => clearTimeout(x.__timer));
+  box.onmouseleave = box.onfocusout = () => {
+    if (!box.matches(":hover, :focus-within")) live().forEach((x) => x.__start());
+  };
+  return t;
+}
+// Fade it, then fold its space shut so the toasts above slide down.
+async function dropToast(t) {
+  if (t.__gone) return;
+  t.__gone = true;
+  clearTimeout(t.__timer);
+  if (!calm()) {
+    t.style.pointerEvents = "none";
+    await t.animate([{ opacity: 1 }, { opacity: 0 }], { duration: MOTION.fadeOut, easing: MOTION.fadeEase, fill: "forwards" }).finished.catch(() => {});
+    const h = t.offsetHeight + "px";
+    t.style.overflow = "hidden";
+    await t.animate([{ height: h, marginTop: "8px", paddingTop: "6px", paddingBottom: "6px", borderWidth: "1px" },
+                     { height: "0px", marginTop: "0px", paddingTop: "0px", paddingBottom: "0px", borderWidth: "0px" }],
+                    { duration: MOTION.fold, easing: MOTION.foldEase, fill: "forwards" }).finished.catch(() => {});
+  }
+  t.remove();
+}
+
+// Browsers let a page close its tab only when the tab has a single history entry (opened
+// fresh at this address) or was opened by a script. Otherwise this does nothing and the
+// message stays.
+function offerClose() {
+  const b = el("button", { type: "button", textContent: "Close this tab" });
+  b.onclick = () => {
+    window.close();
+    setTimeout(() => { b.replaceWith(el("span", { textContent: "This browser won't let the page close this tab. Close it yourself." })); }, 300);
+  };
+  const last = [...$("toasts").children].at(-1);
+  (last?.querySelector(".toast-text") || $("msg")).append(el("div", { className: "msg-actions" }, [b]));
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify(body) });
+  return { ok: r.ok, data: await r.json() };
+}
+
+function addRow(date) {
+  const same = state.rows.filter((r) => r.date === date);
+  const last = same[same.length - 1] || state.rows[state.rows.length - 1] || {};
+  state.rows.push({ date: date || last.date || "", hours: "", team: last.team || "", tag: "",
+                    description: "", note: "", warnings: [] });
+  dirty = true;
+  const r = state.rows[state.rows.length - 1];
+  openDays?.add(dayOf(r));
+  const row = insertRow(r);
+  if (!row) render();  // no open day to put it in: rebuild, which fades it in
+  const el = row || document.querySelector(`.row[data-i="${state.rows.indexOf(r)}"]`);
+  if (!el) return;
+  el.querySelector(".hours")?.focus({ preventScroll: true });
+  if (row) foldIn(row);
+  else followRow(el);
+}
+
+$("save").onclick = async () => {
+  $("save").disabled = true;
+  try {
+    const { ok, data } = await post("/api/save", { rows: state.rows, feedback: state.feedback });
+    if (!ok) { show("err", (data.errors || ["Save failed"]).join("\n")); refresh(); return; }
+    dirty = false;
+    show("ok", `Saved to ${data.path}. Nothing was exported.`, { fade: true });
+  } catch (e) {
+    show("err", "Lost contact with the review server. Your edits are still only on this page.");
+  }
+  refresh();
+};
+
+// Send back: the main button sends when there's something to send, else opens the popover.
+const notedCount = () => state.rows.filter((r) => (r.note || "").trim()).length;
+const fbOpen = () => !$("fb").hidden;
+$("fb-kbd").textContent = (/Mac|iP(hone|ad)/.test(navigator.platform) ? "⌘" : "Ctrl") + "+Enter to send";
+const fbReady = () => { $("fb-send").disabled = !notedCount() && !$("fb-text").value.trim(); };
+function openFeedback() {
+  const noted = notedCount();
+  $("fb-notes").textContent = noted
+    ? `Applies to the whole draft. The ${noted} row note${noted > 1 ? "s go" : " goes"} along too.`
+    : "Applies to the whole draft. No row has a note, so say what to change across it.";
+  $("fb-text").value = state.feedback || "";
+  fbReady();
+  $("fb").hidden = false;
+  $("sendmore").setAttribute("aria-expanded", "true");
+  $("fb-text").focus();
+}
+function closeFeedback(refocus) {
+  if (!fbOpen()) return;
+  $("fb").hidden = true;
+  $("sendmore").setAttribute("aria-expanded", "false");
+  if (refocus) $("sendmore").focus();
+  render();  // keeps what was typed: Save draft writes it, Discard drops it
+}
+$("fb-text").oninput = () => {
+  state.feedback = $("fb-text").value;
+  dirty = true;
+  fbReady();
+};
+$("fb-text").onkeydown = (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !$("fb-send").disabled) { e.preventDefault(); $("fb-send").click(); }
+};
+$("fb").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeFeedback(true); } });
+$("fb-cancel").onclick = () => closeFeedback(true);
+$("fb-send").onclick = () => { closeFeedback(false); sendBack(); };
+$("sendmore").onclick = () => (fbOpen() ? closeFeedback(true) : openFeedback());
+$("sendback").onclick = () => {
+  if (notedCount() || (state.feedback || "").trim()) { closeFeedback(false); sendBack(); }
+  else openFeedback();
+};
+document.addEventListener("pointerdown", (e) => {
+  if (fbOpen() && !e.target.closest(".sendgroup")) closeFeedback(false);
+});
+async function sendBack() {
+  $("sendback").disabled = true;
+  try {
+    const { ok, data } = await post("/api/send-back", { rows: state.rows, feedback: state.feedback });
+    if (!ok) { show("err", (data.errors || ["Send back failed"]).join("\n")); refresh(); return; }
+    closed = true;
+    dirty = false;
+    show("ok", "Saved and sent back to Claude. Nothing was exported.\n" +
+         "Claude will rework the draft and open a new review page.");
+  } catch (e) {
+    show("err", "Lost contact with the review server. Your edits are still only on this page.");
+  }
+  render();
+}
+
+$("finalize").onclick = async () => {
+  const noted = state.rows.filter((r) => (r.note || "").trim()).length;
+  if (noted && !(await ask($("finalize"), {
+    title: "Export with notes for Claude?",
+    text: `${noted} row${noted > 1 ? "s have notes" : " has a note"} for Claude. Finalizing exports the rows as they are and drops the notes. To have Claude act on them, use Send back instead.`,
+    yes: "Export anyway" }))) return;
+  $("finalize").disabled = true;
+  try {
+    const { ok, data } = await post("/api/finalize", { rows: state.rows });
+    if (!ok) { show("err", (data.errors || ["Export failed"]).join("\n")); refresh(); return; }
+    closed = true;
+    dirty = false;
+    show("ok", `Exported ${data.count} rows to ${data.path}` + (data.copy
+      ? `\nA copy is in ${data.copy}, replacing the last one: drag it into the portal.`
+      : "\nImport that file in the portal.") + "\nThe review server has stopped.");
+    offerClose();
+  } catch (e) {
+    closed = true;
+    show("err", "Lost contact with the review server. The export may or may not have happened:\n" +
+         "check the out/ folder and exported.csv before running /worklog again.");
+  }
+  render();
+};
+
+$("discard").onclick = async () => {
+  if (!(await ask($("discard"), {
+    title: "Discard unsaved changes?",
+    text: "Every edit since the last save is lost, and the rows go back to the saved draft.",
+    yes: "Discard changes", danger: true }))) return;
+  try {
+    const saved = await (await fetch("/api/state")).json();
+    state.rows = saved.rows;
+    state.feedback = saved.feedback || "";
+  } catch (e) {
+    show("err", "Lost contact with the review server. Nothing was discarded.");
+    return;
+  }
+  dirty = false;
+  show("ok", "Changes discarded. The rows are back to the last saved draft.", { fade: true });
+  render();
+};
+
+$("cancel").onclick = async () => {
+  if (!(await ask($("cancel"), {
+    title: "Close the review?",
+    text: "Nothing is exported and the review server stops." + (dirty ? " Your unsaved changes are lost too." : " Your saved draft stays."),
+    yes: "Close review", danger: dirty }))) return;
+  await post("/api/cancel", {}).catch(() => {});
+  closed = true;
+  dirty = false;
+  show("err", "Review closed. Nothing was exported.\nThe review server has stopped.");
+  render();
+  window.close();  // works when the tab was opened fresh at this address
+  offerClose();
+};
+
+window.addEventListener("beforeunload", (e) => { if (dirty) e.preventDefault(); });
+
+(async () => {
+  state = await (await fetch("/api/state")).json();
+  const dates = state.rows.map((r) => r.date).filter((d) => DATE.test(d || "")).sort();
+  if (dates.length) {
+    const f = (d, o) => new Date(d + "T12:00:00").toLocaleDateString(undefined, o);
+    const first = dates[0], last = dates[dates.length - 1];
+    $("title").textContent = "Work logs, " + (first === last
+      ? f(first, { day: "numeric", month: "long", year: "numeric" })
+      : f(first, { day: "numeric", month: "short" }) + " – " + f(last, { day: "numeric", month: "short", year: "numeric" }));
+  }
+  // Rows whose hours were raised before the timeline followed them: fit them now. (Hours
+  // under the clock time are normal: breaks inside a range are subtracted.)
+  state.rows.forEach((r) => {
+    const clock = spanMinutes(r.span), mins = toMin(r.hours);
+    if (r.notesSpan == null && clock && mins - clock >= 5) fitSpan(r, mins, fmt(clock));
+  });
+  if (state.done) { closed = true; show("err", "This review is already closed."); }
+  render();
+})();
+</script>
+</body>
+</html>

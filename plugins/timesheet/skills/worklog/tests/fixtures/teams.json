@@ -1,0 +1,43 @@
+{
+  "tag_lists": {
+    "client": [
+      "Architecture Design",
+      "Audit/Compliance",
+      "Backlog grooming",
+      "Code Review",
+      "Coding",
+      "Coordination",
+      "Debugging",
+      "Deployment",
+      "Documentation",
+      "Meeting",
+      "Operations",
+      "Other",
+      "Project Planning",
+      "Project Estimations",
+      "Reporting/Analysis",
+      "Reviews",
+      "R&D",
+      "Team Engagement",
+      "Technical Project Setup",
+      "Testing",
+      "Training/Learning",
+      "Support"
+    ],
+    "other": [
+      "Architecture Design",
+      "Documentation",
+      "Interviewing",
+      "Meeting",
+      "Reviews",
+      "R&D",
+      "Team Engagement",
+      "Tech Assessment",
+      "Training/Learning"
+    ]
+  },
+  "teams": {
+    "Acme - Development": "client",
+    "Other": "other"
+  }
+}

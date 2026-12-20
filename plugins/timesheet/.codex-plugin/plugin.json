@@ -1,0 +1,26 @@
+{
+  "name": "timesheet",
+  "description": "Turn rough notes into a reviewed timesheet CSV for any time-tracking portal",
+  "interface": {
+    "displayName": "Timesheet",
+    "shortDescription": "Turn rough notes into a reviewed timesheet CSV for any time-tracking portal",
+    "longDescription": "A worklog skill that reads your notes, calendar and Claude Code sessions for a date range, drafts one row per piece of work, opens a local page to review them, and writes a CSV in the columns your portal imports. Your teams, rules and export record stay in a private folder, and exported rows are never exported twice.",
+    "developerName": "Fahad Javed",
+    "category": "Productivity",
+    "capabilities": [
+      "Time Tracking",
+      "CSV Export"
+    ],
+    "defaultPrompt": [
+      "Log my work for yesterday",
+      "Set up my work logs"
+    ]
+  },
+  "version": "0.1.0",
+  "author": {
+    "name": "Fahad Javed",
+    "email": "fahad@heyfahad.dev",
+    "url": "https://heyfahad.dev"
+  },
+  "skills": "./skills/"
+}

@@ -59,6 +59,12 @@
       "description": "Start, check and stop the local services a change needs, each on its own Node version, Doppler config and port",
       "category": "development",
       "source": "./plugins/dev-stack"
+    },
+    {
+      "name": "timesheet",
+      "description": "Turn rough notes into a reviewed timesheet CSV for any time-tracking portal",
+      "category": "productivity",
+      "source": "./plugins/timesheet"
     }
   ]
 }
