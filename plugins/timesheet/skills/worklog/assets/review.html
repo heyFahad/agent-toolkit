@@ -626,7 +626,7 @@ function combo(options, current, placeholder, onPick) {
     if (o !== current()) onPick(o);
   };
 
-  input.addEventListener("focus", () => { input.select(); draw(""); });
+  input.addEventListener("focus", () => { input.select(); if (!input.dataset.quiet) draw(""); });
   input.addEventListener("mousedown", () => { if (document.activeElement === input && list.hidden) draw(""); });
   input.addEventListener("input", () => draw(input.value));
   input.addEventListener("keydown", (e) => {
@@ -702,7 +702,8 @@ function durationPicker(r, input) {
     const kids = [];
     const said = r.notesSpan ?? r.span;
     // The hours worked out from the notes, not the span's length: breaks and rounding are out of it.
-    const clock = spanMinutes(said), notes = toMin(r.notesSpan == null ? r.hours : r.notesHours) || clock;
+    const clock = spanMinutes(said), worked = r.notesSpan == null ? r.hours : r.notesHours;
+    const notes = HOURS.test(worked || "") ? toMin(worked) : clock;  // 00:00 counts: all of it was a break
     if (clock) {
       kids.push(el("div", { className: "dur-notes" }, [
         el("span", { textContent: `From your notes: ${said} = ${fmt(notes)}${clock - notes >= 5 ? " after breaks" : ""}` }),
@@ -826,7 +827,14 @@ function buildRow(r, i) {
       dirty = true;
       if (key !== "team") return refresh();
       if (!tagsFor(r).includes(r.tag)) r.tag = "";
+      const focused = document.activeElement === input;
       render({ flash: r });  // the tag options and the row colour depend on the team
+      const next = focused && rowOf(r)?.querySelector(`[data-key="${key}"]`);
+      if (next) {  // the rebuild took the field away: put the cursor back, with its list shut
+        next.dataset.quiet = "1";
+        next.focus({ preventScroll: true });
+        delete next.dataset.quiet;
+      }
     });
     input.disabled = closed;
     input.dataset.key = key;
@@ -895,6 +903,7 @@ function buildRow(r, i) {
   return row;
 }
 
+const rowOf = (r) => [...document.querySelectorAll(".row")].find((x) => x.__row === r);
 const dayOf = (r) => (DATE.test(r.date || "") ? r.date : "");
 
 // Keyed-list changes: one row comes or goes, nothing else is rebuilt. Row elements know
@@ -982,6 +991,8 @@ const followRow = (row) => reveal(row, row.offsetHeight);
 
 function removeRow(row) {
   const r = row.__row;
+  if (!state.rows.includes(r)) return;
+  row = rowOf(r) || row;  // the page may have been rebuilt while it faded
   const sib = row.nextElementSibling || row.previousElementSibling;
   state.rows.splice(state.rows.indexOf(r), 1);
   dirty = true;
@@ -1316,6 +1327,7 @@ function drawTimeline(box, idx) {
   const items = [];
   idx.forEach((i) => parseSpan(state.rows[i].span).forEach(([a, b]) => items.push({ i, a, b })));
   box.hidden = !items.length;
+  drawLegend(box.parentElement.querySelector(".legend"), idx);
   if (!items.length) return;
   const lo = Math.min(10 * 60, Math.floor(Math.min(...items.map((x) => x.a)) / 60) * 60);
   const hi = Math.max(18 * 60, Math.ceil(Math.max(...items.map((x) => x.b)) / 60) * 60);
@@ -1351,13 +1363,14 @@ function drawTimeline(box, idx) {
     ticks.append(s);
   }
   box.replaceChildren(track, ticks);
-  // Which colour is which team, for the teams this day has.
-  const legend = box.parentElement.querySelector(".legend");
-  if (legend && state.fields.team) {
-    legend.replaceChildren(...teamTotals(idx).map(([t, mins]) => el("span", {}, [
-      el("i", { style: `--c:${teamColor(t)}` }), document.createTextNode(teamName(t)), el("b", { textContent: fmtLong(mins) }),
-    ])));
-  }
+}
+
+// Which colour is which team, for the teams this day has, with or without clock times.
+function drawLegend(legend, idx) {
+  if (!legend || !state.fields.team) return;
+  legend.replaceChildren(...teamTotals(idx).map(([t, mins]) => el("span", {}, [
+    el("i", { style: `--c:${teamColor(t)}` }), document.createTextNode(teamName(t)), el("b", { textContent: fmtLong(mins) }),
+  ])));
 }
 
 // The heading's team split. Segments are kept per team, so a change in hours eases their
@@ -1614,12 +1627,24 @@ function offerClose() {
 
 async function post(path, body) {
   pending++;
+  refresh();
   try {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
                                   body: JSON.stringify(body) });
     return { ok: r.ok, data: await r.json() };
   } finally {
     pending--;
+  }
+}
+
+// For requests that end the review: an edit made meanwhile would reach neither the file nor the draft.
+async function postFrozen(path, body) {
+  const parts = [$("days"), $("toasts")];
+  parts.forEach((x) => { x.inert = true; });
+  try {
+    return await post(path, body);
+  } finally {
+    parts.forEach((x) => { x.inert = false; });
   }
 }
 
@@ -1644,7 +1669,6 @@ const snapshot = () => JSON.stringify([state.rows, state.feedback]);
 
 $("save").onclick = async () => {
   const sent = snapshot(), answer = post("/api/save", { rows: state.rows, feedback: state.feedback });
-  refresh();
   try {
     const { ok, data } = await answer;
     if (!ok) { show("err", (data.errors || ["Save failed"]).join("\n")); refresh(); return; }
@@ -1702,7 +1726,7 @@ async function sendBack() {
   if (pending) return;
   $("sendback").disabled = true;
   try {
-    const { ok, data } = await post("/api/send-back", { rows: state.rows, feedback: state.feedback });
+    const { ok, data } = await postFrozen("/api/send-back", { rows: state.rows, feedback: state.feedback });
     if (!ok) { show("err", (data.errors || ["Send back failed"]).join("\n")); refresh(); return; }
     closed = true;
     dirty = false;
@@ -1722,7 +1746,7 @@ $("finalize").onclick = async () => {
     yes: "Export anyway" }))) return;
   $("finalize").disabled = true;
   try {
-    const { ok, data } = await post("/api/finalize", { rows: state.rows });
+    const { ok, data } = await postFrozen("/api/finalize", { rows: state.rows });
     if (!ok) { show("err", (data.errors || ["Export failed"]).join("\n")); refresh(); return; }
     closed = true;
     dirty = false;

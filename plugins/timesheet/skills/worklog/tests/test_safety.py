@@ -267,6 +267,59 @@ class Interruptions(Folder):
         self.assertEqual(len(worklog.load_ledger(self.ledger)), 1)
 
 
+class KilledExports(Folder):
+    """The process dies partway through an export, with no chance to clean up."""
+    OLD = (HEADER + f"2026-12-14,01:00,Coding,Old,{B},x\r\n").encode()
+
+    def killed(self, where):
+        code = (
+            "import os, sys\n"
+            "from datetime import datetime\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+            "import worklog\n"
+            "real = os.replace\n"
+            "def replace(*a):\n"
+            f"    {where}\n"
+            "worklog.os.replace = replace\n"
+            f"root = Path({str(self.root)!r})\n"
+            f"worklog.write_export([{row()!r}], root / 'out', root / 'exported.csv', datetime(2026, 12, 20),\n"
+            "                     worklog.load_profile(root / 'profile.json'))\n")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], timeout=10).returncode, 9)
+
+    def test_an_export_killed_before_its_csv_exists_is_undone(self):
+        tasks = self.write("out/tasks.json", [{"date": "2026-12-15", "description": "Work", "team": B,
+                                               "tag": "Coding", "ranges": ["2:00-3:00"]}])
+        for before in (self.OLD, None):
+            with self.subTest(before):
+                self.ledger.write_bytes(before) if before else self.ledger.unlink()
+                self.killed("os._exit(9)")
+                r = self.cli("compute", tasks)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("1 rows drafted, 0 already exported", r.stdout)
+                self.assertIn("undone", r.stderr)
+                self.assertEqual(self.ledger.read_bytes() if self.ledger.exists() else None, before)
+                self.assertEqual(sorted(os.listdir(self.root / "out")), ["draft.json", "tasks.json"])
+
+    def test_an_export_killed_after_its_csv_exists_is_kept(self):
+        self.ledger.write_bytes(self.OLD)
+        self.killed("real(*a); os._exit(9)")
+        r = self.cli("check")
+        self.assertEqual((r.returncode, r.stdout), (0, "OK\n"))
+        self.assertIn("2026-12-15_to_2026-12-15.csv", r.stderr)
+        self.assertEqual(len(worklog.load_ledger(self.ledger)), 2)
+        self.assertEqual(os.listdir(self.root / "out"), ["2026-12-15_to_2026-12-15.csv"])
+        self.assertEqual(self.cli("check").stderr, "")
+
+    def test_an_open_review_recovers_before_it_exports(self):
+        self.ledger.write_bytes(self.OLD)
+        self.serve()
+        self.killed("os._exit(9)")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.call("/api/finalize", {"rows": [row()]})[0], 200)
+        self.assertEqual(len(worklog.load_ledger(self.ledger)), 2)
+
+
 class SavedDrafts(Folder):
     def setUp(self):
         super().setUp()
@@ -410,6 +463,18 @@ class WrongShapes(Folder):
 
 
 class Values(Folder):
+    def test_a_limit_that_clashes_with_a_default_is_reported(self):
+        self.edit("profile.json", limits={"row_minutes_min": 200})
+        self.assertIn("row_minutes_min (200) is larger than row_minutes_max (120)",
+                      " ".join(worklog.check(self.root, None)))
+
+    def test_a_remembered_choice_beats_an_earlier_broad_rule(self):
+        path = self.write("rules.json", [{"pattern": "standup", "team": B}])
+        worklog.remember_rules(path, [{"original": "Daily standup", "team": "Other", "remember": True}])
+        rules = worklog.load_rules(path)
+        self.assertEqual(worklog.apply_rules("Daily standup", rules)["team"], "Other")
+        self.assertEqual(worklog.apply_rules("Team standup", rules)["team"], B)
+
     def test_only_dates_the_record_can_read_back_are_exported(self):
         self.serve()
         for date in ("20261215", "2026-W51-2"):

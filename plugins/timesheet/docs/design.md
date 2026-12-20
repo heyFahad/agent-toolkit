@@ -55,7 +55,8 @@ for work that has no recorded time.
 ## Review
 
 - A local page served by the script. Finalize validates, then writes the CSV and the ledger together:
-  if either fails, neither is kept.
+  if either fails, neither is kept. An export whose process was killed is undone, or recognised as
+  complete, by the next command.
   Two reviews of one folder take turns, by a lock on the folder, and a newer review never cuts an
   export short.
 - The server answers only to `127.0.0.1` and `localhost`, so another website can't read the page's

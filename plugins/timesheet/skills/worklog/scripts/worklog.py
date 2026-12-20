@@ -119,7 +119,7 @@ def profile_problems(data):
         problems += [f"{k} must be a whole number above 0, or null" for k in bad]
         low, high = limits.get("row_minutes_min"), limits.get("row_minutes_max")
         if not bad and low and high and low > high:
-            problems.append("row_minutes_min is larger than row_minutes_max")
+            problems.append(f"row_minutes_min ({low}) is larger than row_minutes_max ({high})")
 
     if "day_hours" in data:
         d = data["day_hours"]
@@ -146,10 +146,13 @@ def load_profile(path):
         raise DataError(f"no {path.name} in {path.parent}: run `worklog.py init` to set it up")
     data = read_json(path)
     problems = profile_problems(data)
+    if not problems:
+        starter = read_json(STARTER / "profile.json")
+        data = {**starter, **data, "limits": {**starter["limits"], **data.get("limits", {})}}
+        problems = profile_problems(data)  # again: a limit can clash with another one's default
     if problems:
         raise DataError([f"{path.name}: {p}" for p in problems])
-    starter = read_json(STARTER / "profile.json")
-    return {**starter, **data, "limits": {**starter["limits"], **data.get("limits", {})}}
+    return data
 
 
 def mapped(profile):
@@ -240,7 +243,8 @@ def apply_rules(desc, rules):
 
 def remember_rules(path, rows):
     """Save a rule for each row marked remember: its original text → its final team, tag
-    and (if it was renamed) description. A rule for the same text is replaced."""
+    and (if it was renamed) description. A rule for the same text is replaced. It goes first,
+    so an earlier, broader rule doesn't hide it."""
     keep = [r for r in rows if r.get("remember")
             and ((r.get("original") or r.get("description") or "").strip())]
     if not keep:
@@ -255,7 +259,7 @@ def remember_rules(path, rows):
         desc = (r.get("description") or "").strip()
         if desc and desc != original:
             rule["description"] = desc
-        rules = [x for x in rules if x["pattern"] != rule["pattern"]] + [rule]
+        rules = [rule] + [x for x in rules if x["pattern"] != rule["pattern"]]
     write_json(path, rules)
 
 
@@ -737,7 +741,7 @@ def write_export(rows, out_dir, ledger_path, now, profile):
     a change of format. It is copied to exported.backup.csv first.
 
     Both are written or neither: the CSV only gets its name once the ledger has the rows, and
-    a failure takes them out of the ledger again.
+    recover_export undoes an export that didn't get that far, even one whose process was killed.
     """
     ledger_path = Path(ledger_path)
     backup_ledger(ledger_path)
@@ -752,22 +756,48 @@ def write_export(rows, out_dir, ledger_path, now, profile):
     unfinished = out_dir / f".{path.name}.tmp"
     size = ledger_path.stat().st_size if ledger_path.exists() else None
     try:
+        write_json(out_dir / UNFINISHED_EXPORT, {"csv": path.name, "ledger_size": size})
         with unfinished.open("w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=[c["header"] for c in profile["columns"]])
             w.writeheader()
             w.writerows(csv_row(r, profile) for r in rows)
         _append_to_ledger(ledger_path, rows, now)
         os.replace(unfinished, path)
+        (out_dir / UNFINISHED_EXPORT).unlink()
     except BaseException:
-        if path.exists():  # interrupted just after the rename: both are written, so both stay
-            raise
-        unfinished.unlink(missing_ok=True)
-        if size is None:
-            ledger_path.unlink(missing_ok=True)
-        elif ledger_path.stat().st_size != size:
-            os.truncate(ledger_path, size)
+        recover_export(out_dir, ledger_path)
         raise
     return path
+
+
+UNFINISHED_EXPORT = ".export.json"  # in out/ only while an export runs
+
+
+def recover_export(out_dir, ledger_path):
+    """Finish or undo an export that stopped partway. Returns what happened, or None.
+
+    The CSV's rename is the point of no return: before it, the rows come out of the ledger
+    again; after it, both files are complete.
+    """
+    note, ledger_path = Path(out_dir) / UNFINISHED_EXPORT, Path(ledger_path)
+    if not note.exists():
+        return None
+    try:
+        started = read_json(note)
+        path, size = note.with_name(started["csv"]), started["ledger_size"]
+    except (DataError, KeyError, TypeError):  # stopped while writing the note: nothing else had begun
+        note.unlink()
+        return None
+    if path.exists():
+        note.unlink()
+        return f"an earlier export was interrupted, but it is complete: {path}"
+    if size is None:
+        ledger_path.unlink(missing_ok=True)
+    elif ledger_path.exists() and ledger_path.stat().st_size > size:
+        os.truncate(ledger_path, size)
+    path.with_name(f".{path.name}.tmp").unlink(missing_ok=True)
+    note.unlink()
+    return "an earlier export was interrupted and has been undone: finalize its draft again"
 
 
 def _append_to_ledger(path, rows, now):
@@ -1078,6 +1108,9 @@ def make_server(draft_path, root, port=0, downloads=None):
 
         def _export(self, rows):
             """Check the rows and export them. Returns an error answer, or None when it is done."""
+            recovered = recover_export(root / "out", root / "exported.csv")
+            if recovered:
+                print(recovered, file=sys.stderr)
             errors = validate(rows, teams, profile, tags)
             done = {row_key(r) for r in load_ledger(root / "exported.csv")}
             errors += [f"row {n + 1}: already exported" for n, r in enumerate(rows)
@@ -1335,6 +1368,11 @@ def main(argv=None):
         if getattr(args, name, "") is None:
             setattr(args, name, str(args.root / "out" / "draft.json"))
     try:
+        if (args.root / "out" / UNFINISHED_EXPORT).exists():
+            with ledger_lock(args.root):  # waits for an export that is still running
+                recovered = recover_export(args.root / "out", args.root / "exported.csv")
+            if recovered:
+                print(recovered, file=sys.stderr)
         return args.func(args)
     except DataError as e:
         for problem in e.problems:
