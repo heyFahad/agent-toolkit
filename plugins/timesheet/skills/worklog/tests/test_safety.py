@@ -102,6 +102,10 @@ class DamagedLedger(Folder):
                 self.assertNotIn("Traceback", r.stderr)
                 self.assertFalse(self.draft.exists())
 
+    def test_an_emptied_record_is_not_a_fresh_start(self):
+        self.ledger.write_bytes(b"")
+        self.assertIn("exported.csv is empty", " ".join(worklog.check(self.root, None)))
+
     def test_other_encodings_are_reported(self):
         self.ledger.write_bytes((HEADER + self.LINE.replace("Work", "Café")).encode("mac-roman"))
         self.assertIn("exported.csv isn't UTF-8 text", worklog.check(self.root, None))
@@ -180,6 +184,87 @@ class FailuresAroundAnExport(Folder):
                     self.export()
                 self.assertEqual(os.listdir(self.root / "out"), [])
                 self.assertEqual(self.ledger.read_bytes() if self.ledger.exists() else None, before)
+
+
+class Interruptions(Folder):
+    def export(self):
+        return worklog.write_export([row()], self.root / "out", self.ledger, datetime(2026, 12, 20),
+                                    worklog.load_profile(self.root / "profile.json"))
+
+    def test_an_interruption_after_the_csv_is_named_keeps_both(self):
+        real = os.replace
+
+        def replace_then_stop(*args):
+            real(*args)
+            raise SystemExit
+
+        with mock.patch.object(worklog.os, "replace", side_effect=replace_then_stop), \
+                self.assertRaises(SystemExit):
+            self.export()
+        self.assertEqual(len(list((self.root / "out").glob("*.csv"))), 1)
+        self.assertEqual(len(worklog.load_ledger(self.ledger)), 1)
+
+    def review(self, inside_export):
+        """Run `review`, finalize over HTTP, and call `inside_export` while the export runs."""
+        self.draft.write_text(json.dumps({"rows": [row()]}))
+        code = (
+            "import os, signal, sys\n"
+            f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+            "import worklog\n"
+            "real = worklog.write_export\n"
+            "def slow(*a):\n"
+            f"    {inside_export}\n"
+            "    return real(*a)\n"
+            "worklog.write_export = slow\n"
+            f"sys.exit(worklog.main(['--root', {str(self.root)!r}, 'review', '--port', '0', '--downloads', '']))\n")
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.port = int(p.stdout.readline().split(":")[-1].strip("/\n"))
+        return p
+
+    def test_a_newer_review_does_not_cut_an_export_short(self):
+        p = self.review("os.kill(os.getpid(), signal.SIGTERM)")
+        self.assertEqual(self.call("/api/finalize", {"rows": [row()]})[0], 200)
+        self.assertEqual(p.wait(timeout=5), 0)
+        self.assertIn("EXPORTED", p.stdout.read())
+
+    def test_a_newer_review_still_replaces_one_whose_export_failed(self):
+        p = self.review("os.kill(os.getpid(), signal.SIGTERM); raise OSError('disk full')")
+        self.assertEqual(self.call("/api/finalize", {"rows": [row()]})[0], 500)
+        self.assertEqual(p.wait(timeout=5), 1)
+        self.assertIn("CANCELLED replaced", p.stdout.read())
+
+    def test_two_reviews_never_export_the_same_row(self):
+        real, ports, codes = worklog.write_export, [], []
+
+        def slow(*args):
+            time.sleep(0.3)
+            return real(*args)
+
+        for _ in range(2):
+            self.serve()
+            ports.append(self.port)
+
+        def finalize(port):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/finalize",
+                                         json.dumps({"rows": [row()]}).encode())
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    codes.append(r.status)
+            except urllib.error.HTTPError as e:
+                with e:
+                    codes.append(e.code)
+
+        with mock.patch.object(worklog, "write_export", side_effect=slow):
+            threads = [threading.Thread(target=finalize, args=(p,)) for p in ports]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(sorted(codes), [200, 400])
+        self.assertEqual(len(worklog.load_ledger(self.ledger)), 1)
 
 
 class SavedDrafts(Folder):
@@ -322,6 +407,23 @@ class WrongShapes(Folder):
     def test_a_task_may_leave_out_team_tag_and_ranges(self):
         path = self.write("out/tasks.json", [{"date": "2026-12-15", "description": "x", "team": None}])
         self.assertEqual(self.cli("compute", path).returncode, 0)
+
+
+class Values(Folder):
+    def test_only_dates_the_record_can_read_back_are_exported(self):
+        self.serve()
+        for date in ("20261215", "2026-W51-2"):
+            with self.subTest(date):
+                code, body = self.call("/api/finalize", {"rows": [row(date=date)]})
+                self.assertEqual(code, 400)
+                self.assertIn("YYYY-MM-DD", body["errors"][0])
+
+    def test_a_remembered_entry_with_extra_spaces_matches_itself(self):
+        path = self.root / "rules.json"
+        worklog.remember_rules(path, [{"original": "Time  logging", "description": "Time logging",
+                                       "team": "Other", "remember": True}])
+        for text in ("Time  logging", "time logging"):
+            self.assertEqual(worklog.apply_rules(text, worklog.load_rules(path)).get("team"), "Other")
 
 
 class Setup(Folder):

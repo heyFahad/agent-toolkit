@@ -56,6 +56,8 @@ for work that has no recorded time.
 
 - A local page served by the script. Finalize validates, then writes the CSV and the ledger together:
   if either fails, neither is kept.
+  Two reviews of one folder take turns, by a lock on the folder, and a newer review never cuts an
+  export short.
 - The server answers only to `127.0.0.1` and `localhost`, so another website can't read the page's
   data by pointing its own name at that address.
 - A draft saved on the page is marked `saved`, and `compute` won't replace it without `--force`.

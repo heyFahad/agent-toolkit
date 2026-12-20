@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Work log helper: time math, validation, dedup and CSV export for the portal."""
+import contextlib
 import csv
 import io
 import json
@@ -229,9 +230,10 @@ def load_rules(path):
 
 
 def apply_rules(desc, rules):
-    """First rule whose pattern matches the description, or {}."""
+    """First rule whose pattern matches the description (extra spaces aside), or {}."""
+    text = " ".join(desc.split())
     for rule in rules:
-        if re.search(rule["pattern"], desc, re.IGNORECASE):
+        if re.search(rule["pattern"], text, re.IGNORECASE):
             return rule
     return {}
 
@@ -274,7 +276,7 @@ def load_ledger(path):
     except OSError as e:
         raise DataError(f"can't read {path}: {e.strerror}")
     if not text:
-        return []
+        raise DataError(f"{path.name} is empty: what was exported before is gone")
     reader = csv.reader(io.StringIO(text, newline=""))
     rows, problems = [], []
     try:
@@ -315,9 +317,26 @@ def backup_ledger(path):
         shutil.copyfile(path, path.with_name("exported.backup.csv"))
 
 
+@contextlib.contextmanager
+def ledger_lock(root):
+    """One program at a time reads the ledger and changes it: two reviews can be open at once."""
+    import fcntl
+    fd = os.open(root, os.O_RDONLY)  # the folder itself, so no lock file is left behind
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def forget(path, date, description):
     """Take a row out of the ledger, so it can be exported again. Returns the rows removed."""
     path = Path(path)
+    with ledger_lock(path.parent):
+        return _forget(path, date, description)
+
+
+def _forget(path, date, description):
     rows = load_ledger(path)
     key = row_key({"date": date, "description": description})
     gone = [r for r in rows if row_key(r) == key]
@@ -663,9 +682,7 @@ def validate(rows, teams, profile, tags=None):
     errors = []
     for n, r in enumerate(rows):
         problems = []
-        try:
-            Date.fromisoformat(r.get("date", ""))
-        except ValueError:
+        if not _iso_date(r.get("date") or ""):
             problems.append(f"date '{r.get('date', '')}' is not YYYY-MM-DD")
         hours = r.get("hours", "")
         if not re.fullmatch(r"\d{2}:[0-5]\d", hours or "") or hours == "00:00":
@@ -742,6 +759,8 @@ def write_export(rows, out_dir, ledger_path, now, profile):
         _append_to_ledger(ledger_path, rows, now)
         os.replace(unfinished, path)
     except BaseException:
+        if path.exists():  # interrupted just after the rename: both are written, so both stay
+            raise
         unfinished.unlink(missing_ok=True)
         if size is None:
             ledger_path.unlink(missing_ok=True)
@@ -1037,20 +1056,11 @@ def make_server(draft_path, root, port=0, downloads=None):
                     for r in body.get("rows") or []]
             if not rows:
                 return self._send(400, {"errors": ["no rows to export"]})
-            errors = validate(rows, teams, profile, tags)
-            done = {row_key(r) for r in load_ledger(root / "exported.csv")}
-            errors += [f"row {n + 1}: already exported" for n, r in enumerate(rows)
-                       if row_key(r) in done]
-            keys = [row_key(r) for r in rows]
-            errors += [f"row {n + 1}: duplicate of an earlier row" for n, k in enumerate(keys)
-                       if k in keys[:n]]
-            if errors:
-                return self._send(400, {"errors": errors})
-            try:
-                path = write_export(rows, root / "out", root / "exported.csv", datetime.now(), profile)
-            except OSError as e:
-                return self._send(500, {"errors": [f"nothing was exported: {e}"]})
-            server.result = ("EXPORTED", str(path), len(rows))
+            with ledger_lock(root):
+                refused = self._export(rows)
+            if refused:
+                return self._send(*refused)
+            path = server.result[1]
             remember(body["rows"])
             try:
                 clear_drafts(draft_path, root / "out", body["rows"])
@@ -1066,11 +1076,32 @@ def make_server(draft_path, root, port=0, downloads=None):
             self._send(200, {"path": str(path), "count": len(rows),
                              "copy": str(copy) if copy else None})
 
-    # Single-threaded on purpose: finalize requests run one at a time (no double export),
+        def _export(self, rows):
+            """Check the rows and export them. Returns an error answer, or None when it is done."""
+            errors = validate(rows, teams, profile, tags)
+            done = {row_key(r) for r in load_ledger(root / "exported.csv")}
+            errors += [f"row {n + 1}: already exported" for n, r in enumerate(rows)
+                       if row_key(r) in done]
+            keys = [row_key(r) for r in rows]
+            errors += [f"row {n + 1}: duplicate of an earlier row" for n, k in enumerate(keys)
+                       if k in keys[:n]]
+            if errors:
+                return 400, {"errors": errors}
+            server.exporting = True  # a newer review waits for this one to finish
+            try:
+                path = write_export(rows, root / "out", root / "exported.csv", datetime.now(), profile)
+                server.result = ("EXPORTED", str(path), len(rows))
+            except OSError as e:
+                return 500, {"errors": [f"nothing was exported: {e}"]}
+            finally:
+                server.exporting = False
+
+    # Single-threaded on purpose: requests run one at a time (ledger_lock covers other reviews),
     # and handle_request() returns only after the response is sent.
     server = HTTPServer(("127.0.0.1", port), Handler)
     server.result = None
     server.copy = None
+    server.exporting = server.replaced = False
     return server
 
 
@@ -1161,8 +1192,9 @@ def cmd_review(args):
     server = open_review_server(args.draft, args.root, args.port, downloads or None)
 
     def replaced(*_):  # a newer review of this folder took over the port
-        server.result = ("CANCELLED", "replaced by a newer review")
-        raise SystemExit
+        server.replaced = True
+        if not server.exporting and server.result is None:  # never cut an export short
+            raise SystemExit
 
     signal.signal(signal.SIGTERM, replaced)
     record = _review_record(args.root)
@@ -1170,7 +1202,7 @@ def cmd_review(args):
     write_json(record, {"pid": os.getpid(), "port": server.server_address[1]})
     print(f"REVIEW_URL http://127.0.0.1:{server.server_address[1]}/", flush=True)
     try:
-        while server.result is None:
+        while server.result is None and not server.replaced:
             server.handle_request()
     except SystemExit:
         pass
@@ -1181,6 +1213,7 @@ def cmd_review(args):
                 record.unlink()
         except (DataError, OSError, AttributeError):
             pass  # already gone, or a newer review's
+    server.result = server.result or ("CANCELLED", "replaced by a newer review")
     print(" ".join(str(x) for x in server.result), flush=True)
     if server.copy:
         print(f"COPIED {server.copy}", flush=True)

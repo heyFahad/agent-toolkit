@@ -409,6 +409,7 @@
 let state = { rows: [], teams: {}, tags: [], exported_dates: {}, feedback: "", colors: {}, downloads: false,
               fields: { team: true, tag: true }, limits: {}, day_hours: { low: 6, target: 8, high: 10 } };
 let closed = false;
+let pending = 0;  // requests and row removals still running: nothing can be sent or exported meanwhile
 let dirty = false;
 let openDays = null;    // the days shown expanded, kept in step with each <details>
 let oneDay = true;      // days share a <details name>, so the browser keeps one open
@@ -700,10 +701,11 @@ function durationPicker(r, input) {
     const h = Math.floor(cur / 60), mm = cur % 60;
     const kids = [];
     const said = r.notesSpan ?? r.span;
-    const notes = parseSpan(said).reduce((a, [x, y]) => a + y - x, 0);
-    if (notes) {
+    // The hours worked out from the notes, not the span's length: breaks and rounding are out of it.
+    const clock = spanMinutes(said), notes = toMin(r.notesSpan == null ? r.hours : r.notesHours) || clock;
+    if (clock) {
       kids.push(el("div", { className: "dur-notes" }, [
-        el("span", { textContent: `From your notes: ${said} = ${fmt(notes)}` }),
+        el("span", { textContent: `From your notes: ${said} = ${fmt(notes)}${clock - notes >= 5 ? " after breaks" : ""}` }),
         btn("Use", "dur-use", () => set(notes, true)),
       ]));
     }
@@ -869,9 +871,12 @@ function buildRow(r, i) {
   // indices, totals and timeline are brought up to date.
   del.onclick = async () => {
     del.disabled = true;
+    pending++;  // the row is still in state.rows until it has folded away
+    refresh();
     // The day's only row takes its day with it: fold the whole day away, not just the row.
     const alone = !row.nextElementSibling && !row.previousElementSibling;
     await foldOut(alone ? row.closest("details.day") : row);
+    pending--;
     removeRow(row);
   };
 
@@ -1444,12 +1449,12 @@ function refresh() {
     if (dirty) parts.push(el("span", { textContent: "Unsaved changes" }));
   }
   $("status").replaceChildren(...parts);
-  $("finalize").disabled = closed || invalid.length > 0 || state.rows.length === 0;
-  $("cancel").disabled = closed;
-  $("discard").disabled = closed || !dirty;
-  $("save").disabled = closed || !dirty;
-  $("sendback").disabled = closed;
-  $("sendmore").disabled = closed;
+  $("finalize").disabled = closed || pending > 0 || invalid.length > 0 || state.rows.length === 0;
+  $("cancel").disabled = closed || pending > 0;
+  $("discard").disabled = closed || pending > 0 || !dirty;
+  $("save").disabled = closed || pending > 0 || !dirty;
+  $("sendback").disabled = closed || pending > 0;
+  $("sendmore").disabled = closed || pending > 0;
   // Each tip says what the button does, or why it can't be used yet.
   const n = state.rows.length, rows = (k) => `${k} row${k === 1 ? "" : "s"}`;
   const hasFeedback = !!(state.feedback || "").trim();
@@ -1608,9 +1613,14 @@ function offerClose() {
 }
 
 async function post(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify(body) });
-  return { ok: r.ok, data: await r.json() };
+  pending++;
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify(body) });
+    return { ok: r.ok, data: await r.json() };
+  } finally {
+    pending--;
+  }
 }
 
 function addRow(date) {
@@ -1630,12 +1640,15 @@ function addRow(date) {
   else followRow(el);
 }
 
+const snapshot = () => JSON.stringify([state.rows, state.feedback]);
+
 $("save").onclick = async () => {
-  $("save").disabled = true;
+  const sent = snapshot(), answer = post("/api/save", { rows: state.rows, feedback: state.feedback });
+  refresh();
   try {
-    const { ok, data } = await post("/api/save", { rows: state.rows, feedback: state.feedback });
+    const { ok, data } = await answer;
     if (!ok) { show("err", (data.errors || ["Save failed"]).join("\n")); refresh(); return; }
-    dirty = false;
+    dirty = snapshot() !== sent;  // an edit made meanwhile isn't in the draft yet
     show("ok", `Saved to ${data.path}. Nothing was exported.`, { fade: true });
   } catch (e) {
     show("err", "Lost contact with the review server. Your edits are still only on this page.");
@@ -1686,6 +1699,7 @@ document.addEventListener("pointerdown", (e) => {
   if (fbOpen() && !e.target.closest(".sendgroup")) closeFeedback(false);
 });
 async function sendBack() {
+  if (pending) return;
   $("sendback").disabled = true;
   try {
     const { ok, data } = await post("/api/send-back", { rows: state.rows, feedback: state.feedback });
