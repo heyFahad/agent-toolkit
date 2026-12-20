@@ -15,9 +15,6 @@ STARTER = SKILL_DIR / "assets" / "starter"
 LEDGER_FIELDS = ["Date", "Hours", "Tag", "Description", "Team", "ExportedAt"]  # whatever the portal uses
 ROW_TO_CSV = {"date": "Date", "hours": "Hours", "tag": "Tag",
               "description": "Description", "team": "Team"}
-MAX_DESCRIPTION = 500  # the portal's limit on a description's characters
-MAX_MINUTES = 120  # rows longer than this should be split, unless they come from the calendar
-MIN_MINUTES = 5  # shorter rows are merged into a related one (the user's smallest log entry)
 
 
 # ---------- data ----------
@@ -294,16 +291,24 @@ def fmt_span(spans):
     return ", ".join(f"{fmt_clock(s)}–{fmt_clock(e)}" for s, e in spans)
 
 
-def compute(tasks, rules=()):
+def _duration(minutes):
+    """120 -> "2 hours", 60 -> "1 hour", 45 -> "45 minutes"."""
+    if minutes % 60:
+        return f"{minutes} minutes"
+    return f"{minutes // 60} hour{'s' if minutes > 60 else ''}"
+
+
+def compute(tasks, rules, profile):
     """Turn structured tasks into portal rows.
 
     Each task: {date, description, team, tag, ranges: ["11:25-1:00", ...], break: bool}.
     Breaks are dropped and subtracted from any task time they overlap on the same date.
     Overlapping tasks keep their full time (multitasking) but get a warning.
-    A task over MAX_MINUTES is warned unless it has "calendar": true; one under MIN_MINUTES
-    is warned so it gets merged into a related row.
+    A task longer than the profile's row_minutes_max is warned unless it has
+    "calendar": true; one shorter than row_minutes_min is warned so it gets merged.
     The first matching rule (see load_rules) replaces team, tag and description.
     """
+    low, high = profile["limits"]["row_minutes_min"], profile["limits"]["row_minutes_max"]
     spans, bad = {}, {}
     for i, t in enumerate(tasks):
         try:
@@ -331,10 +336,10 @@ def compute(tasks, rules=()):
             total = sum(e - s for s, e in mine)
             total -= sum(_overlap(a, b) for a in mine for b in breaks)
             hours = fmt_hours(max(total, 0))
-            if total > MAX_MINUTES and not t.get("calendar"):
-                warnings.append("over 2 hours: split it into smaller tasks")
-            if 0 < total < MIN_MINUTES:
-                warnings.append("under 5 minutes: merge it into a related row")
+            if high and total > high and not t.get("calendar"):
+                warnings.append(f"over {_duration(high)}: split it into smaller tasks")
+            if low and 0 < total < low:
+                warnings.append(f"under {_duration(low)}: merge it into a related row")
             for j, o in enumerate(tasks):
                 if j != i and not o.get("break") and o["date"] == t["date"] and \
                         any(_overlap(a, b) for a in mine for b in spans[j]):
@@ -367,7 +372,14 @@ def filter_new(rows, ledger):
     return [r for r in rows if row_key(r) not in done]
 
 
-def validate(rows, teams):
+def all_tags(teams):
+    """Every team's tags once each, in the order they are listed."""
+    return list(dict.fromkeys(tag for tags in teams.values() for tag in tags))
+
+
+def validate(rows, teams, profile):
+    """What stops these rows from being exported. Fields without a column aren't checked."""
+    fields, limit = mapped(profile), profile["limits"]["description_chars"]
     errors = []
     for n, r in enumerate(rows):
         problems = []
@@ -378,18 +390,20 @@ def validate(rows, teams):
         hours = r.get("hours", "")
         if not re.fullmatch(r"\d{2}:[0-5]\d", hours or "") or hours == "00:00":
             problems.append("hours must be HH:MM and more than 00:00")
-        team = r.get("team", "")
-        if team not in teams:
+        team, tag = r.get("team", ""), r.get("tag", "")
+        if "team" in fields and team not in teams:
             problems.append(f"unknown team '{team}'")
-        elif not r.get("tag"):
+        elif "tag" in fields and not tag:
             problems.append("tag is empty")
-        elif r.get("tag") not in teams[team]:
-            problems.append(f"tag '{r.get('tag', '')}' is not allowed for {team}")
+        elif "tag" in fields and "team" in fields and tag not in teams[team]:
+            problems.append(f"tag '{tag}' is not allowed for {team}")
+        elif "tag" in fields and tag not in all_tags(teams):
+            problems.append(f"tag '{tag}' is not in teams.json")
         desc = (r.get("description") or "").strip()
         if not desc:
             problems.append("description is empty")
-        elif len(desc) > MAX_DESCRIPTION:
-            problems.append(f"description is {len(desc)} characters; the portal allows {MAX_DESCRIPTION}")
+        elif limit and len(desc) > limit:
+            problems.append(f"description is {len(desc)} characters; your portal allows {limit}")
         if "\n" in desc or "\r" in desc:
             problems.append("description has a line break; keep it on one line")
         errors += [f"row {n + 1}: {p}" for p in problems]
@@ -678,7 +692,7 @@ def make_server(draft_path, root, port=0, downloads=None):
                     for r in body.get("rows") or []]
             if not rows:
                 return self._send(400, {"errors": ["no rows to export"]})
-            errors = validate(rows, teams)
+            errors = validate(rows, teams, profile)
             done = {row_key(r) for r in load_ledger(root / "exported.csv")}
             errors += [f"row {n + 1}: already exported" for n, r in enumerate(rows)
                        if row_key(r) in done]
@@ -829,14 +843,14 @@ def _print_rows(rows):
 
 def cmd_compute(args):
     root = args.root
-    load_profile(root / "profile.json")
+    profile = load_profile(root / "profile.json")
     teams = load_teams(root / "teams.json")
-    rows = compute(read_json(args.tasks), load_rules(root / "rules.json"))
+    rows = compute(read_json(args.tasks), load_rules(root / "rules.json"), profile)
     new = filter_new(rows, load_ledger(root / "exported.csv"))
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     write_json(args.output, {"rows": new})
     _print_rows(new)
-    for e in validate(new, teams):
+    for e in validate(new, teams, profile):
         if "hours must be" not in e:  # blank hours already show as "no time recorded"
             print(f"  needs fixing on the page: {e}")
     print(f"{len(new)} rows drafted, {len(rows) - len(new)} already exported → {args.output}")

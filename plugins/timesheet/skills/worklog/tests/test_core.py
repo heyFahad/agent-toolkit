@@ -17,6 +17,22 @@ ACME = "Acme - Development"
 OTHER = "Other"
 
 
+def compute(tasks, rules=(), profile=PROFILE):
+    return worklog.compute(tasks, rules, profile)
+
+
+def validate(rows, teams, profile=PROFILE):
+    return worklog.validate(rows, teams, profile)
+
+
+def limits(**kw):
+    return {**PROFILE, "limits": {**PROFILE["limits"], **kw}}
+
+
+def without(*fields):
+    return {**PROFILE, "columns": [c for c in PROFILE["columns"] if c.get("field") not in fields]}
+
+
 def task(desc, *ranges, date="2026-12-11", brk=False, team=ACME, tag="Coding"):
     return {"date": date, "description": desc, "team": team, "tag": tag,
             "ranges": list(ranges), "break": brk}
@@ -29,20 +45,20 @@ class Rules(unittest.TestCase):
     ]
 
     def test_rule_fills_team_and_tag_and_keeps_original(self):
-        rows = worklog.compute([task("Time Logging", "10:15-10:26", team="", tag="")], self.RULES)
+        rows = compute([task("Time Logging", "10:15-10:26", team="", tag="")], self.RULES)
         self.assertEqual((rows[0]["team"], rows[0]["tag"]), (OTHER, "Documentation"))
         self.assertEqual(rows[0]["original"], "Time Logging")
 
     def test_rule_renames_and_overrides(self):
         t = dict(task("Sync", "2:00-2:30", tag="Coding"), calendar=True)
-        rows = worklog.compute([t], self.RULES)
+        rows = compute([t], self.RULES)
         self.assertEqual(rows[0]["description"], "ABC-1: Search sync – Sam, Alex")
         self.assertEqual(rows[0]["tag"], "Meeting")
         self.assertEqual(rows[0]["team"], ACME)
         self.assertEqual(rows[0]["original"], "Sync")
 
     def test_no_rules_leaves_rows_alone(self):
-        rows = worklog.compute([task("Sync", "2:00-2:30")])
+        rows = compute([task("Sync", "2:00-2:30")])
         self.assertEqual(rows[0]["description"], "Sync")
 
     def test_remember_upserts_rule_by_original(self):
@@ -64,7 +80,7 @@ class Rules(unittest.TestCase):
                                            "team": OTHER, "tag": "Meeting", "remember": True}])
             rule = worklog.load_rules(path)[0]
             self.assertEqual(rule, {"pattern": r"^a\ \(b\)$", "team": OTHER, "tag": "Meeting"})
-            rows = worklog.compute([task("a (B)", "2:00-2:30", team="", tag="")], [rule])
+            rows = compute([task("a (B)", "2:00-2:30", team="", tag="")], [rule])
             self.assertEqual(rows[0]["tag"], "Meeting")
 
 
@@ -103,64 +119,64 @@ class PastMidnight(unittest.TestCase):
         self.assertEqual(worklog.fmt_span([(23 * 60 + 30, 24 * 60 + 45)]), "11:30pm–12:45am+1")
 
     def test_a_release_past_midnight_counts_on_its_day(self):
-        rows = worklog.compute([dict(task("Release", "9:00-11:30pm", "11:30pm-12:45am"), calendar=True)])
+        rows = compute([dict(task("Release", "9:00-11:30pm", "11:30pm-12:45am"), calendar=True)])
         self.assertEqual(rows[0]["hours"], "03:45")
         self.assertEqual(rows[0]["span"], "9:00–12:45am+1")
 
 
 class Compute(unittest.TestCase):
     def test_over_two_hours_is_warned(self):
-        rows = worklog.compute([task("Resume", "10:30-11:48", "12:08-1:10")])
+        rows = compute([task("Resume", "10:30-11:48", "12:08-1:10")])
         self.assertEqual(rows[0]["hours"], "02:20")
         self.assertIn("over 2 hours: split it into smaller tasks", rows[0]["warnings"])
 
     def test_under_five_minutes_is_warned(self):
-        rows = worklog.compute([task("Standup", "4:00-4:03"), task("Notes", "4:10-4:15")])
+        rows = compute([task("Standup", "4:00-4:03"), task("Notes", "4:10-4:15")])
         self.assertIn("under 5 minutes: merge it into a related row", rows[0]["warnings"])
         self.assertEqual(rows[1]["warnings"], [])
 
     def test_two_hours_after_breaks_is_not_warned(self):
-        rows = worklog.compute([task("Resume", "11:00-1:30"),
+        rows = compute([task("Resume", "11:00-1:30"),
                                 task("Lunch", "1:00-1:30", brk=True)])
         self.assertEqual(rows[0]["hours"], "02:00")
         self.assertEqual(rows[0]["warnings"], [])
 
     def test_calendar_event_may_exceed_two_hours(self):
         t = dict(task("Workshop", "11:00-2:00"), calendar=True)
-        rows = worklog.compute([t])
+        rows = compute([t])
         self.assertEqual(rows[0]["warnings"], [])
         self.assertTrue(rows[0]["calendar"])
 
     def test_range_crossing_noon(self):
-        rows = worklog.compute([task("Resume", "11:25-1:00")])
+        rows = compute([task("Resume", "11:25-1:00")])
         self.assertEqual(rows[0]["hours"], "01:35")
 
     def test_morning_start_before_eleven(self):
-        rows = worklog.compute([task("Time logging", "10:45-11:25")])
+        rows = compute([task("Time logging", "10:45-11:25")])
         self.assertEqual(rows[0]["hours"], "00:40")
 
     def test_ten_am_range_is_morning(self):
-        rows = worklog.compute([task("Shoutouts", "10:15-10:45"), task("Reading", "10:40-11:00"),
+        rows = compute([task("Shoutouts", "10:15-10:45"), task("Reading", "10:40-11:00"),
                                 task("AFK", "10:30-10:35", brk=True)])
         self.assertEqual(rows[0]["hours"], "00:25")
         self.assertIn("overlaps Reading", rows[0]["warnings"])
         self.assertEqual(rows[0]["span"], "10:15–10:45")
 
     def test_ten_pm_range_stays_evening(self):
-        rows = worklog.compute([task("Late", "9:30-10:15")])
+        rows = compute([task("Late", "9:30-10:15")])
         self.assertEqual(rows[0]["hours"], "00:45")
 
     def test_backwards_range_is_warned_not_guessed(self):
-        rows = worklog.compute([task("Typo", "5:00-4:00")])
+        rows = compute([task("Typo", "5:00-4:00")])
         self.assertEqual(rows[0]["hours"], "")
         self.assertTrue(any("ends before" in w for w in rows[0]["warnings"]))
 
     def test_repeated_ranges_are_summed(self):
-        rows = worklog.compute([task("PR", "1:00-1:15", "5:00 - 5:25")])
+        rows = compute([task("PR", "1:00-1:15", "5:00 - 5:25")])
         self.assertEqual(rows[0]["hours"], "00:40")
 
     def test_break_subtracted_and_overlap_warned(self):
-        rows = worklog.compute([
+        rows = compute([
             task("Android build", "5:00-6:15", "7:00-7:20"),
             task("Places debug", "4:10-5:35"),
             task("Prayer", "5:15-5:45", brk=True),
@@ -172,30 +188,30 @@ class Compute(unittest.TestCase):
         self.assertTrue(any("overlaps" in w for w in by["Places debug"]["warnings"]))
 
     def test_break_on_other_date_ignored(self):
-        rows = worklog.compute([
+        rows = compute([
             task("Work", "5:00-6:00"),
             task("Prayer", "5:15-5:45", brk=True, date="2026-12-12"),
         ])
         self.assertEqual(rows[0]["hours"], "01:00")
 
     def test_unreadable_break_is_warned_on_same_date_tasks(self):
-        rows = worklog.compute([
+        rows = compute([
             task("Work", "1:00-2:00"),
             task("Lunch", "1:30-2:00ish", brk=True),
         ])
         self.assertTrue(any("Lunch" in w for w in rows[0]["warnings"]))
 
     def test_span_lists_clock_ranges_as_written(self):
-        rows = worklog.compute([task("A", "10:30-11:48", "12:08-1:10", "1:55-3:45")])
+        rows = compute([task("A", "10:30-11:48", "12:08-1:10", "1:55-3:45")])
         self.assertEqual(rows[0]["span"], "10:30–11:48, 12:08–1:10, 1:55–3:45")
-        self.assertNotIn("span", worklog.compute([task("B")])[0])
+        self.assertNotIn("span", compute([task("B")])[0])
 
     def test_rounds_to_five_minutes(self):
-        rows = worklog.compute([task("Odd", "2:00-2:43")])
+        rows = compute([task("Odd", "2:00-2:43")])
         self.assertEqual(rows[0]["hours"], "00:45")
 
     def test_no_ranges_gives_blank_hours(self):
-        rows = worklog.compute([task("From session")])
+        rows = compute([task("From session")])
         self.assertEqual(rows[0]["hours"], "")
         self.assertIn("no time recorded", rows[0]["warnings"])
 
@@ -229,8 +245,8 @@ class Validate(unittest.TestCase):
         ok = {"date": "2026-12-11", "hours": "01:00", "tag": "Coding", "team": ACME}
         rows = [dict(ok, description="a" * 500), dict(ok, description="a" * 501),
                 dict(ok, description="first\nsecond")]
-        errors = worklog.validate(rows, self.teams)
-        self.assertEqual(errors, ["row 2: description is 501 characters; the portal allows 500",
+        errors = validate(rows, self.teams)
+        self.assertEqual(errors, ["row 2: description is 501 characters; your portal allows 500",
                                   "row 3: description has a line break; keep it on one line"])
 
     def test_tag_must_belong_to_team(self):
@@ -240,7 +256,7 @@ class Validate(unittest.TestCase):
                  "description": "b", "team": OTHER},
                 {"date": "2026-12-11", "hours": "01:00", "tag": "Interviewing",
                  "description": "c", "team": OTHER}]
-        errors = worklog.validate(rows, self.teams)
+        errors = validate(rows, self.teams)
         self.assertEqual(len(errors), 2)
         self.assertTrue(errors[0].startswith("row 1:"))
         self.assertTrue(errors[1].startswith("row 2:"))
@@ -248,12 +264,52 @@ class Validate(unittest.TestCase):
     def test_empty_tag_message(self):
         rows = [{"date": "2026-12-11", "hours": "01:00", "tag": "",
                  "description": "a", "team": ACME}]
-        self.assertEqual(worklog.validate(rows, self.teams), ["row 1: tag is empty"])
+        self.assertEqual(validate(rows, self.teams), ["row 1: tag is empty"])
 
     def test_blank_hours_bad_date_unknown_team(self):
         rows = [{"date": "Dec 11", "hours": "", "tag": "Coding",
                  "description": "", "team": "Nope"}]
-        self.assertGreaterEqual(len(worklog.validate(rows, self.teams)), 3)
+        self.assertGreaterEqual(len(validate(rows, self.teams)), 3)
+
+
+class ProfileRules(unittest.TestCase):
+    def setUp(self):
+        self.teams = worklog.load_teams(FIXTURES / "teams.json")
+
+    def test_row_length_limits_come_from_the_profile(self):
+        rows = compute([task("Long", "2:00-3:30")], profile=limits(row_minutes_max=60))
+        self.assertIn("over 1 hour: split it into smaller tasks", rows[0]["warnings"])
+        rows = compute([task("Long", "2:00-3:30")], profile=limits(row_minutes_max=None))
+        self.assertEqual(rows[0]["warnings"], [])
+        rows = compute([task("Short", "2:00-2:03")], profile=limits(row_minutes_min=None))
+        self.assertEqual(rows[0]["warnings"], [])
+        rows = compute([task("Odd", "2:00-3:00")], profile=limits(row_minutes_max=45))
+        self.assertIn("over 45 minutes: split it into smaller tasks", rows[0]["warnings"])
+
+    def test_description_limit_comes_from_the_profile(self):
+        r = {"date": "2026-12-15", "hours": "01:00", "team": ACME, "tag": "Coding"}
+        self.assertEqual(validate([dict(r, description="x" * 11)], self.teams, limits(description_chars=10)),
+                         ["row 1: description is 11 characters; your portal allows 10"])
+        self.assertEqual(validate([dict(r, description="x" * 5000)], self.teams,
+                                  limits(description_chars=None)), [])
+
+    def test_unmapped_team_and_tag_are_not_required(self):
+        r = {"date": "2026-12-15", "hours": "01:00", "team": "", "tag": "", "description": "Work"}
+        self.assertEqual(validate([r], {}, without("team", "tag")), [])
+
+    def test_tag_without_a_team_column_accepts_any_listed_tag(self):
+        r = {"date": "2026-12-15", "hours": "01:00", "team": "", "description": "Work"}
+        self.assertEqual(validate([dict(r, tag="Interviewing")], self.teams, without("team")), [])
+        self.assertEqual(validate([dict(r, tag="Codng")], self.teams, without("team")),
+                         ["row 1: tag 'Codng' is not in teams.json"])
+
+    def test_a_renamed_team_is_reported_not_fatal(self):
+        r = {"date": "2026-12-15", "hours": "01:00", "team": "Old Name", "tag": "Coding", "description": "W"}
+        self.assertEqual(validate([r], self.teams), ["row 1: unknown team 'Old Name'"])
+
+    def test_all_tags_keeps_first_seen_order(self):
+        teams = {"A": ["Coding", "Meeting"], "B": ["Meeting", "R&D"]}
+        self.assertEqual(worklog.all_tags(teams), ["Coding", "Meeting", "R&D"])
 
 
 class WriteExport(unittest.TestCase):
