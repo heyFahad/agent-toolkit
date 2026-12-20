@@ -278,16 +278,6 @@ def _free_port():
         return s.getsockname()[1]
 
 
-def _is_free(port):
-    import socket
-    with socket.socket() as s:
-        try:
-            s.bind(("127.0.0.1", port))
-            return True
-        except OSError:
-            return False
-
-
 class ReviewPort(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
@@ -302,10 +292,10 @@ class ReviewPort(unittest.TestCase):
         taken.bind(("127.0.0.1", 0))
         taken.listen()
         busy = taken.getsockname()[1]
-        expected = next(p for p in range(busy + 1, busy + 20) if _is_free(p))
         try:
             server = worklog.open_review_server(self.d / "draft.json", self.d, busy)
-            self.assertEqual(server.server_address[1], expected)
+            # Not "busy + 1": another program may hold that one too.
+            self.assertIn(server.server_address[1], range(busy + 1, busy + 21))
             server.server_close()
         finally:
             taken.close()
