@@ -29,7 +29,8 @@ class Review(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.d = Path(self.tmp.name)
-        (d / "teams.json").write_text((FIXTURES / "teams.json").read_text())
+        for f in ("profile.json", "teams.json"):
+            (d / f).write_text((FIXTURES / f).read_text())
         (d / "exported.csv").write_text(
             "Date,Hours,Tag,Description,Team,ExportedAt\n"
             f"2026-12-15,02:00,Coding,Old,{B},x\n")
@@ -174,6 +175,14 @@ class Review(unittest.TestCase):
         self.assertEqual(self.server.result, ("CANCELLED",))
 
 
+    def test_a_failed_export_is_reported_and_keeps_the_review_open(self):
+        (self.d / "exported.backup.csv").mkdir()
+        status, body = self.post("/api/finalize", {"rows": [row(description="New")]})
+        self.assertEqual(status, 500)
+        self.assertIn("nothing was exported", body["errors"][0])
+        self.assertIsNone(self.server.result)
+
+
 class ClearDrafts(unittest.TestCase):
     """Finalize clears the working files in out/; nothing else does."""
 
@@ -186,7 +195,8 @@ class ClearDrafts(unittest.TestCase):
         d = self.d = Path(self.tmp.name)
         out = self.out = d / "out"
         out.mkdir()
-        (d / "teams.json").write_text((FIXTURES / "teams.json").read_text())
+        for f in ("profile.json", "teams.json"):
+            (d / f).write_text((FIXTURES / f).read_text())
         for name in self.WORKING:
             (out / name).write_text(json.dumps({"rows": [row()]}))
         (out / "2026-12-01_to_2026-12-02.csv").write_text("older export")
@@ -238,7 +248,8 @@ class ReviewCommand(unittest.TestCase):
         import subprocess
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            (d / "teams.json").write_text((FIXTURES / "teams.json").read_text())
+            for f in ("profile.json", "teams.json"):
+                (d / f).write_text((FIXTURES / f).read_text())
             (d / "exported.csv").write_text("Date,Hours,Tag,Description,Team,ExportedAt\n")
             (d / "draft.json").write_text(json.dumps({"rows": [row()]}))
             p = subprocess.Popen([sys.executable, "-I", str(ROOT / "scripts" / "worklog.py"),
@@ -281,7 +292,8 @@ class ReviewPort(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
         (self.d / "draft.json").write_text('{"rows": []}')
-        (self.d / "teams.json").write_text((FIXTURES / "teams.json").read_text())
+        for f in ("profile.json", "teams.json"):
+            (self.d / f).write_text((FIXTURES / f).read_text())
         (self.d / "exported.csv").write_text("Date,Hours,Tag,Description,Team,ExportedAt\n")
 
     def test_port_taken_by_another_program_steps_to_the_next_one(self):
@@ -320,7 +332,7 @@ class ReviewPort(unittest.TestCase):
     def test_review_of_another_folder_is_left_running(self):
         import subprocess
         other = Path(tempfile.mkdtemp())
-        for f in ("draft.json", "teams.json", "exported.csv"):
+        for f in ("draft.json", "profile.json", "teams.json", "exported.csv"):
             (other / f).write_text((self.d / f).read_text())
         port = _free_port()
         old = subprocess.Popen([sys.executable, "-I", str(ROOT / "scripts" / "worklog.py"),

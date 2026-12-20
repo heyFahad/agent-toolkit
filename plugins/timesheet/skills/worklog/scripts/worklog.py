@@ -12,8 +12,7 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parent.parent
 PAGE = SKILL_DIR / "assets" / "review.html"
 STARTER = SKILL_DIR / "assets" / "starter"
-CSV_FIELDS = ["Date", "Hours", "Tag", "Description", "Team"]
-LEDGER_FIELDS = CSV_FIELDS + ["ExportedAt"]
+LEDGER_FIELDS = ["Date", "Hours", "Tag", "Description", "Team", "ExportedAt"]  # whatever the portal uses
 ROW_TO_CSV = {"date": "Date", "hours": "Hours", "tag": "Tag",
               "description": "Description", "team": "Team"}
 MAX_DESCRIPTION = 500  # the portal's limit on a description's characters
@@ -399,7 +398,37 @@ def validate(rows, teams):
 
 # ---------- export ----------
 
-def write_export(rows, out_dir, ledger_path, now):
+def _decimal_hours(hhmm):
+    h, m = hhmm.split(":")
+    return f"{(int(h) * 60 + int(m)) / 60:.2f}".rstrip("0").rstrip(".")
+
+
+def csv_row(row, profile):
+    """One CSV row in the portal's columns, order and formats."""
+    out = {}
+    for c in profile["columns"]:
+        if "value" in c:
+            out[c["header"]] = c["value"]
+            continue
+        value = (row.get(c["field"]) or "").strip()
+        if c["field"] == "date" and value:
+            value = Date.fromisoformat(value).strftime(c.get("format", "%Y-%m-%d"))
+        elif c["field"] == "hours" and value and c.get("format") == "decimal":
+            value = _decimal_hours(value)
+        out[c["header"]] = value
+    return out
+
+
+def write_export(rows, out_dir, ledger_path, now, profile):
+    """Write the CSV the portal imports, and add the rows to the ledger.
+
+    The ledger keeps its own columns whatever the portal's are, so duplicate checks survive
+    a change of format. It is copied to exported.backup.csv first; if that fails, nothing
+    is written.
+    """
+    ledger_path = Path(ledger_path)
+    if ledger_path.exists():
+        shutil.copyfile(ledger_path, ledger_path.with_name("exported.backup.csv"))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     dates = sorted(r["date"] for r in rows)
@@ -408,13 +437,12 @@ def write_export(rows, out_dir, ledger_path, now):
     while path.exists():
         n += 1
         path = out_dir / f"{base}-{n}.csv"
-    csv_rows = [{ROW_TO_CSV[k]: r[k].strip() for k in ROW_TO_CSV} for r in rows]
     with path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+        w = csv.DictWriter(f, fieldnames=[c["header"] for c in profile["columns"]])
         w.writeheader()
-        w.writerows(csv_rows)
+        w.writerows(csv_row(r, profile) for r in rows)
+    csv_rows = [{ROW_TO_CSV[k]: (r.get(k) or "").strip() for k in ROW_TO_CSV} for r in rows]
     stamp = now.isoformat(timespec="seconds")
-    ledger_path = Path(ledger_path)
     new_file = not ledger_path.exists() or ledger_path.stat().st_size == 0
     if not new_file:
         with ledger_path.open("rb") as f:
@@ -585,6 +613,7 @@ def make_server(draft_path, root, port=0, downloads=None):
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     root = Path(root)
+    profile = load_profile(root / "profile.json")
     teams = load_teams(root / "teams.json")
 
     class Handler(BaseHTTPRequestHandler):
@@ -658,7 +687,10 @@ def make_server(draft_path, root, port=0, downloads=None):
                        if k in keys[:n]]
             if errors:
                 return self._send(400, {"errors": errors})
-            path = write_export(rows, root / "out", root / "exported.csv", datetime.now())
+            try:
+                path = write_export(rows, root / "out", root / "exported.csv", datetime.now(), profile)
+            except OSError as e:
+                return self._send(500, {"errors": [f"nothing was exported: {e}"]})
             remember_rules(root / "rules.json", [r for r in body["rows"] if isinstance(r, dict)])
             server.result = ("EXPORTED", str(path), len(rows))
             try:

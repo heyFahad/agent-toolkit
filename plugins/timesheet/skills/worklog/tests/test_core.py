@@ -1,3 +1,4 @@
+import json
 import csv
 import sys
 import tempfile
@@ -11,6 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import worklog  # noqa: E402
 
+PROFILE = json.loads((FIXTURES / "profile.json").read_text(encoding="utf-8"))
 ACME = "Acme - Development"
 OTHER = "Other"
 
@@ -263,7 +265,7 @@ class WriteExport(unittest.TestCase):
                               f"2026-12-11,01:00,Coding,Old,{ACME},x")
             rows = [{"date": "2026-12-12", "hours": "01:00", "tag": "Coding",
                      "description": "New", "team": ACME}]
-            worklog.write_export(rows, d / "out", ledger, datetime(2026, 12, 17))
+            worklog.write_export(rows, d / "out", ledger, datetime(2026, 12, 17), PROFILE)
             led = worklog.load_ledger(ledger)
             self.assertEqual([r["Description"] for r in led], ["Old", "New"])
 
@@ -277,7 +279,7 @@ class WriteExport(unittest.TestCase):
                     {"date": "2026-12-16", "hours": "00:30", "tag": "Meeting",
                      "description": "Standup", "team": ACME}]
             now = datetime(2026, 12, 17, 10, 0, 0)
-            path = worklog.write_export(rows, d / "out", ledger, now)
+            path = worklog.write_export(rows, d / "out", ledger, now, PROFILE)
             self.assertEqual(path.name, "2026-12-15_to_2026-12-16.csv")
             out = list(csv.DictReader(path.read_text().splitlines()))
             self.assertEqual(out[0]["Description"], 'He said "hi", ok')
@@ -285,9 +287,9 @@ class WriteExport(unittest.TestCase):
             led = list(csv.DictReader(ledger.read_text().splitlines()))
             self.assertEqual(len(led), 2)
             self.assertEqual(led[0]["ExportedAt"], "2026-12-17T10:00:00")
-            second = worklog.write_export(rows[:1], d / "out", ledger, now)
+            second = worklog.write_export(rows[:1], d / "out", ledger, now, PROFILE)
             self.assertEqual(second.name, "2026-12-15_to_2026-12-15.csv")
-            third = worklog.write_export(rows[:1], d / "out", ledger, now)
+            third = worklog.write_export(rows[:1], d / "out", ledger, now, PROFILE)
             self.assertEqual(third.name, "2026-12-15_to_2026-12-15-2.csv")
 
 
