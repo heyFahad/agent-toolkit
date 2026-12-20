@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Work log helper: time math, validation, dedup and CSV export for the portal."""
 import csv
+import io
 import json
 import os
 import shutil
@@ -162,6 +163,9 @@ def teams_problems(data):
     lists, teams, colors = data["tag_lists"], data["teams"], data.get("colors", {})
     problems = [f"the tag list '{name}' must be a list of tags" for name, tags in lists.items()
                 if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)]
+    names = [*teams, *(t for tags in lists.values() if isinstance(tags, list) for t in tags if isinstance(t, str))]
+    problems += [f"'{n}' is blank or has a space at the start or end" for n in dict.fromkeys(names)
+                 if n != n.strip() or not n]
     problems += [f"team '{team}' uses the tag list '{name}', which isn't there"
                  for team, name in teams.items() if not isinstance(name, str) or name not in lists]
     if not isinstance(colors, dict):
@@ -185,15 +189,43 @@ def load_teams(path):
     return {team: data["tag_lists"][key] for team, key in data["teams"].items()}
 
 
+def offered_tags(path, profile):
+    """The tags a row with no team may have. Without a team column, that is every tag listed."""
+    if "team" in mapped(profile):
+        return all_tags(load_teams(path))
+    return all_tags(read_json(path)["tag_lists"])
+
+
 def load_colors(path):
     """Return {team name: {"light": "#rrggbb", "dark": "#rrggbb"}} for teams with their own colour."""
     return read_json(path).get("colors", {})
 
 
+def rules_problems(rules):
+    if not isinstance(rules, list):
+        return ["must be a list of rules"]
+    problems = []
+    for n, rule in enumerate(rules, 1):
+        try:
+            re.compile(rule["pattern"])
+        except (re.error, KeyError, TypeError):
+            problems.append(f"rule {n} has a pattern that can't be read")
+            continue
+        problems += [f"rule {n}: {k} must be text" for k in ("team", "tag", "description")
+                     if not isinstance(rule.get(k, ""), str)]
+    return problems
+
+
 def load_rules(path):
     """Saved rules: [{pattern, team?, tag?, description?}], pattern a case-insensitive regex."""
     path = Path(path)
-    return read_json(path) if path.exists() else []
+    if not path.exists():
+        return []
+    rules = read_json(path)
+    problems = rules_problems(rules)
+    if problems:
+        raise DataError([f"{path.name}: {p}" for p in problems])
+    return rules
 
 
 def apply_rules(desc, rules):
@@ -226,11 +258,80 @@ def remember_rules(path, rows):
 
 
 def load_ledger(path):
+    """The rows exported so far. Raises DataError when the file was damaged.
+
+    A spreadsheet that saves this file rewrites its dates, hours or separators, and then no row
+    would match it: everything would be exported again.
+    """
     path = Path(path)
     if not path.exists():
         return []
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        return list(csv.DictReader(f))
+    try:
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            text = f.read()
+    except UnicodeDecodeError:
+        raise DataError(f"{path.name} isn't UTF-8 text")
+    except OSError as e:
+        raise DataError(f"can't read {path}: {e.strerror}")
+    if not text:
+        return []
+    reader = csv.reader(io.StringIO(text, newline=""))
+    rows, problems = [], []
+    try:
+        if next(reader, None) != LEDGER_FIELDS:
+            raise DataError(f"{path.name}: the header must be {','.join(LEDGER_FIELDS)}")
+        for cells in reader:
+            if not cells:
+                continue
+            at = f"{path.name} line {reader.line_num}"
+            if len(cells) != len(LEDGER_FIELDS):
+                problems.append(f"{at} has {len(cells)} values instead of {len(LEDGER_FIELDS)}")
+                continue
+            row = dict(zip(LEDGER_FIELDS, cells))
+            if not _iso_date(row["Date"]):
+                problems.append(f"{at}: the date '{row['Date']}' isn't YYYY-MM-DD")
+            if not re.fullmatch(r"\d{2}:[0-5]\d", row["Hours"]):
+                problems.append(f"{at}: the hours '{row['Hours']}' aren't HH:MM")
+            rows.append(row)
+    except csv.Error as e:
+        raise DataError(f"{path.name} line {reader.line_num}: {e}")
+    if problems:
+        more = [f"{path.name}: {len(problems) - 3} more problems like these"] if len(problems) > 3 else []
+        raise DataError(problems[:3] + more)
+    return rows
+
+
+def _iso_date(text):
+    try:
+        return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", text)) and bool(Date.fromisoformat(text))
+    except ValueError:
+        return False
+
+
+def backup_ledger(path):
+    """Copy the ledger to exported.backup.csv, before anything changes it."""
+    path = Path(path)
+    if path.exists():
+        shutil.copyfile(path, path.with_name("exported.backup.csv"))
+
+
+def forget(path, date, description):
+    """Take a row out of the ledger, so it can be exported again. Returns the rows removed."""
+    path = Path(path)
+    rows = load_ledger(path)
+    key = row_key({"date": date, "description": description})
+    gone = [r for r in rows if row_key(r) == key]
+    if gone:
+        backup_ledger(path)
+        try:
+            with path.open("w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=LEDGER_FIELDS)
+                w.writeheader()
+                w.writerows(r for r in rows if row_key(r) != key)
+        except OSError:
+            shutil.copyfile(path.with_name("exported.backup.csv"), path)
+            raise
+    return gone
 
 
 # ---------- setup ----------
@@ -247,6 +348,8 @@ def init(root, source):
     root = Path(root)
     if source is not None:
         source = Path(source).expanduser()
+        if not (source / "profile.json").exists():
+            raise DataError(f"{source} has no profile.json, so it isn't a shared profile folder")
         load_profile(source / "profile.json")
         if (source / "teams.json").exists():
             load_teams(source / "teams.json")
@@ -275,31 +378,33 @@ def inspect_data(root):
     """(errors, warnings) in the data files. Errors would break a draft or an export."""
     root = Path(root)
     profile, errors = _problems_in(load_profile, root / "profile.json")
+    if not (root / "profile.json").exists():
+        return errors, []  # a first run: nothing else is there yet either
     data, found = _problems_in(read_json, root / "teams.json")
     if not found:
         found = [f"teams.json: {p}" for p in teams_problems(data)]
     errors += found
     # The names alone, so a mistake elsewhere in the file doesn't hide what uses them.
     teams = data["teams"] if isinstance(data, dict) and isinstance(data.get("teams"), dict) else None
-    rules, found = _problems_in(load_rules, root / "rules.json")
-    errors += found
+    rules, found = _problems_in(read_json, root / "rules.json") if (root / "rules.json").exists() else ([], [])
+    errors += found or [f"rules.json: {p}" for p in rules_problems(rules)]
+    errors += _problems_in(load_ledger, root / "exported.csv")[1]
     warnings = []
+    if profile and teams is not None:
+        lists = data.get("tag_lists")
+        if "team" in mapped(profile) and not teams:
+            warnings.append("teams.json: there are no teams yet, and your CSV has a team column")
+        if "tag" in mapped(profile) and isinstance(lists, dict) and not any(lists.values()):
+            warnings.append("teams.json: there are no tags yet, and your CSV has a tag column")
     if profile and "team" not in mapped(profile):
         teams = None  # the portal has no team column, so no name can be wrong
     if profile and teams is not None:
         warnings += [f"profile.json: the prefix '{p}' uses the team '{team}', which isn't in teams.json"
                      for p, team in profile["ticket_prefixes"].items() if team not in teams]
-    if not isinstance(rules, (list, type(None))):
-        errors.append("rules.json: must be a list of rules")
-        rules = None
-    for n, rule in enumerate(rules or [], 1):
-        try:
-            re.compile(rule["pattern"])
-        except (re.error, KeyError, TypeError):
-            errors.append(f"rules.json: rule {n} has a pattern that can't be read")
-            continue
-        if teams is not None and rule.get("team") and rule["team"] not in teams:
-            warnings.append(f"rules.json: rule {n} uses the team '{rule['team']}', which isn't in teams.json")
+    for n, rule in enumerate(rules if isinstance(rules, list) else [], 1):
+        team = rule.get("team") if isinstance(rule, dict) else None
+        if teams is not None and team and isinstance(team, str) and team not in teams:
+            warnings.append(f"rules.json: rule {n} uses the team '{team}', which isn't in teams.json")
     if (root / "people.json").exists():
         people, found = _problems_in(read_json, root / "people.json")
         warnings += found
@@ -315,13 +420,17 @@ def sample_problems(profile, sample):
     """How a CSV that the portal accepts differs from the profile's columns."""
     sample = Path(sample)
     try:
-        with sample.open(newline="", encoding="utf-8-sig", errors="replace") as f:
-            theirs = [h.strip() for h in next(csv.reader(f), [])]
+        data = sample.read_bytes()
     except OSError as e:
         raise DataError(f"can't read {sample}: {e.strerror}")
+    try:
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp1252", errors="replace")  # how Excel on Windows saves a plain CSV
+    theirs = [h.strip() for h in next(csv.reader(io.StringIO(text, newline="")), [])]
     if not any(theirs):
         return [f"{sample.name} has no header row"]
-    ours = [c["header"] for c in profile["columns"]]
+    ours = [c["header"].strip() for c in profile["columns"]]
     problems = [f"'{h}' has no column in profile.json" for h in theirs if h not in ours]
     problems += [f"'{h}' isn't in the sample" for h in ours if h not in theirs]
     if not problems and theirs != ours:
@@ -441,6 +550,30 @@ def _duration(minutes):
     return f"{minutes // 60} hour{'s' if minutes > 60 else ''}"
 
 
+def load_tasks(path):
+    """The tasks that compute reads, checked for shape. Times are checked row by row later."""
+    path = Path(path)
+    tasks = read_json(path)
+    if not isinstance(tasks, list):
+        raise DataError(f"{path.name}: must be a list of tasks")
+    problems, clean = [], []
+    for n, t in enumerate(tasks, 1):
+        if not isinstance(t, dict):
+            problems.append(f"task {n} must be an object")
+            continue
+        t = {k: v for k, v in t.items() if v is not None}
+        problems += [f"task {n} needs a {k}" for k in ("date", "description")
+                     if not isinstance(t.get(k), str) or not t[k].strip()]
+        problems += [f"task {n}: {k} must be text" for k in ("team", "tag") if not isinstance(t.get(k, ""), str)]
+        ranges = t.get("ranges", [])
+        if not isinstance(ranges, list) or not all(isinstance(r, str) for r in ranges):
+            problems.append(f'task {n}: ranges must be a list like ["2:00-3:00"]')
+        clean.append(t)
+    if problems:
+        raise DataError([f"{path.name}: {p}" for p in problems])
+    return clean
+
+
 def compute(tasks, rules, profile):
     """Turn structured tasks into portal rows.
 
@@ -520,8 +653,12 @@ def all_tags(teams):
     return list(dict.fromkeys(tag for tags in teams.values() for tag in tags))
 
 
-def validate(rows, teams, profile):
-    """What stops these rows from being exported. Fields without a column aren't checked."""
+def validate(rows, teams, profile, tags=None):
+    """What stops these rows from being exported. Fields without a column aren't checked.
+
+    `tags` are the ones allowed when there is no team column (default: the teams' own).
+    """
+    tags = all_tags(teams) if tags is None else tags
     fields, limit = mapped(profile), profile["limits"]["description_chars"]
     errors = []
     for n, r in enumerate(rows):
@@ -540,7 +677,7 @@ def validate(rows, teams, profile):
             problems.append("tag is empty")
         elif "tag" in fields and "team" in fields and tag not in teams[team]:
             problems.append(f"tag '{tag}' is not allowed for {team}")
-        elif "tag" in fields and tag not in all_tags(teams):
+        elif "tag" in fields and tag not in tags:
             problems.append(f"tag '{tag}' is not in teams.json")
         desc = (r.get("description") or "").strip()
         if not desc:
@@ -580,12 +717,13 @@ def write_export(rows, out_dir, ledger_path, now, profile):
     """Write the CSV the portal imports, and add the rows to the ledger.
 
     The ledger keeps its own columns whatever the portal's are, so duplicate checks survive
-    a change of format. It is copied to exported.backup.csv first; if that fails, nothing
-    is written.
+    a change of format. It is copied to exported.backup.csv first.
+
+    Both are written or neither: the CSV only gets its name once the ledger has the rows, and
+    a failure takes them out of the ledger again.
     """
     ledger_path = Path(ledger_path)
-    if ledger_path.exists():
-        shutil.copyfile(ledger_path, ledger_path.with_name("exported.backup.csv"))
+    backup_ledger(ledger_path)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     dates = sorted(r["date"] for r in rows)
@@ -594,26 +732,37 @@ def write_export(rows, out_dir, ledger_path, now, profile):
     while path.exists():
         n += 1
         path = out_dir / f"{base}-{n}.csv"
-    with path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=[c["header"] for c in profile["columns"]])
-        w.writeheader()
-        w.writerows(csv_row(r, profile) for r in rows)
-    csv_rows = [{ROW_TO_CSV[k]: (r.get(k) or "").strip() for k in ROW_TO_CSV} for r in rows]
+    unfinished = out_dir / f".{path.name}.tmp"
+    size = ledger_path.stat().st_size if ledger_path.exists() else None
+    try:
+        with unfinished.open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[c["header"] for c in profile["columns"]])
+            w.writeheader()
+            w.writerows(csv_row(r, profile) for r in rows)
+        _append_to_ledger(ledger_path, rows, now)
+        os.replace(unfinished, path)
+    except BaseException:
+        unfinished.unlink(missing_ok=True)
+        if size is None:
+            ledger_path.unlink(missing_ok=True)
+        elif ledger_path.stat().st_size != size:
+            os.truncate(ledger_path, size)
+        raise
+    return path
+
+
+def _append_to_ledger(path, rows, now):
+    new_file = not path.exists() or path.stat().st_size == 0
+    needs_newline = not new_file and path.read_bytes()[-1:] not in (b"\n", b"\r")
     stamp = now.isoformat(timespec="seconds")
-    new_file = not ledger_path.exists() or ledger_path.stat().st_size == 0
-    if not new_file:
-        with ledger_path.open("rb") as f:
-            f.seek(-1, 2)
-            needs_newline = f.read(1) not in (b"\n", b"\r")
+    with path.open("a", newline="", encoding="utf-8") as f:
         if needs_newline:
-            with ledger_path.open("a", newline="", encoding="utf-8") as f:
-                f.write("\n")
-    with ledger_path.open("a", newline="", encoding="utf-8") as f:
+            f.write("\n")
         w = csv.DictWriter(f, fieldnames=LEDGER_FIELDS)
         if new_file:
             w.writeheader()
-        w.writerows({**r, "ExportedAt": stamp} for r in csv_rows)
-    return path
+        w.writerows({**{ROW_TO_CSV[k]: (r.get(k) or "").strip() for k in ROW_TO_CSV}, "ExportedAt": stamp}
+                    for r in rows)
 
 
 # ---------- Claude Code sessions ----------
@@ -712,10 +861,23 @@ def clean_rows(rows):
     return clean
 
 
+def load_draft(path):
+    """The draft, checked for shape: Claude edits it by hand after a send-back."""
+    path = Path(path)
+    draft = read_json(path)
+    if not isinstance(draft, dict) or not isinstance(draft.get("rows"), list) \
+            or not all(isinstance(r, dict) for r in draft["rows"]):
+        raise DataError(f"{path.name}: must be an object with a list of rows")
+    return draft
+
+
 def save_draft(draft_path, rows, feedback=""):
-    """Write the page's rows (and any general feedback for Claude) back to the draft."""
+    """Write the page's rows (and any general feedback for Claude) back to the draft.
+
+    "saved" marks it as holding the person's edits, so `compute` won't replace it unasked.
+    """
     clean = clean_rows(rows)
-    draft = {"rows": clean}
+    draft = {"saved": True, "rows": clean}
     if str(feedback or "").strip():
         draft["feedback"] = str(feedback).strip()
     write_json(draft_path, draft)
@@ -723,7 +885,8 @@ def save_draft(draft_path, rows, feedback=""):
 
 
 def clear_drafts(draft_path, out_dir, rows):
-    """After an export, delete the working files it came from: out/draft*.json, tasks*.json.
+    """After an export, delete the working files it came from: the draft, and the tasks file of
+    the same name (draft-nov.json and tasks-nov.json). Other drafts in out/ stay.
 
     The finalized rows stay in out/last-export.json (replaced each time), for corrections:
     they hold what the CSV drops, such as clock times. That file is written first, so a
@@ -733,9 +896,10 @@ def clear_drafts(draft_path, out_dir, rows):
     if Path(draft_path).resolve().parent != out_dir.resolve():
         return
     write_json(out_dir / "last-export.json", {"rows": clean_rows(rows)})
-    for pattern in ("draft*.json", "tasks*.json"):
-        for f in out_dir.glob(pattern):
-            f.unlink()
+    name = Path(draft_path).name
+    (out_dir / name).unlink(missing_ok=True)
+    if name.startswith("draft"):
+        (out_dir / name.replace("draft", "tasks", 1)).unlink(missing_ok=True)
 
 
 DOWNLOAD_NAME = "work-logs.csv"
@@ -766,15 +930,26 @@ def make_server(draft_path, root, port=0, downloads=None):
     /api/save rewrites the draft and keeps the review open. server.result is set once
     the user finalizes, cancels, or sends the draft back to Claude with notes.
     """
+    import socket
     from datetime import datetime
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     root = Path(root)
     profile = load_profile(root / "profile.json")
     teams, colors = load_teams(root / "teams.json"), load_colors(root / "teams.json")
+    tags = offered_tags(root / "teams.json", profile)
     fields = mapped(profile)
 
+    def remember(rows):
+        """Save the ticked choices. They matter less than the save or export they came with."""
+        try:
+            remember_rules(root / "rules.json", rows)
+        except (DataError, OSError) as e:
+            print(f"could not save what to remember: {e}", file=sys.stderr)
+
     class Handler(BaseHTTPRequestHandler):
+        timeout = 1  # seconds; browsers open spare connections, and requests are served one by one
+
         def log_message(self, *a):
             pass
 
@@ -787,7 +962,30 @@ def make_server(draft_path, root, port=0, downloads=None):
             self.end_headers()
             self.wfile.write(data)
 
+        def _answer(self, handle):
+            # Another site can point its own name at this address, but not change the Host header.
+            hosts = [f"{name}:{server.server_address[1]}" for name in ("127.0.0.1", "localhost")]
+            if self.headers.get("Host") not in hosts:
+                return self._send(403, {"errors": ["bad host"]})
+            origin = self.headers.get("Origin")
+            if origin and origin not in [f"http://{h}" for h in hosts]:
+                return self._send(403, {"errors": ["bad origin"]})
+            try:
+                handle()
+            except DataError as e:
+                self._send(500, {"errors": e.problems})
+            except (ConnectionError, socket.timeout):
+                raise  # the browser is gone; there is no one to answer
+            except OSError as e:
+                self._send(500, {"errors": [str(e)]})
+
         def do_GET(self):
+            self._answer(self._get)
+
+        def do_POST(self):
+            self._answer(self._post)
+
+        def _get(self):
             if self.path == "/":
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             if self.path == "/api/state":
@@ -795,12 +993,12 @@ def make_server(draft_path, root, port=0, downloads=None):
                 by_date = {}
                 for r in ledger:
                     by_date.setdefault(r["Date"], []).append(r["Hours"])
-                draft = read_json(draft_path)
+                draft = load_draft(draft_path)
                 return self._send(200, {
                     "rows": draft["rows"],
                     "feedback": draft.get("feedback", ""),
                     "teams": teams,
-                    "tags": all_tags(teams),
+                    "tags": tags,
                     "colors": colors,
                     "limits": profile["limits"],
                     "day_hours": profile["day_hours"],
@@ -810,10 +1008,7 @@ def make_server(draft_path, root, port=0, downloads=None):
                     "done": server.result is not None})
             self._send(404, {"error": "not found"})
 
-        def do_POST(self):
-            origin = self.headers.get("Origin")
-            if origin and origin != f"http://127.0.0.1:{server.server_address[1]}":
-                return self._send(403, {"errors": ["bad origin"]})
+        def _post(self):
             if server.result is not None:
                 return self._send(409, {"errors": ["this review is already closed"]})
             length = int(self.headers.get("Content-Length") or 0)
@@ -831,7 +1026,7 @@ def make_server(draft_path, root, port=0, downloads=None):
                         for r in body.get("rows") or []):
                     return self._send(400, {"errors": ["write a row note or general feedback first"]})
                 rows = save_draft(draft_path, body.get("rows") or [], feedback)
-                remember_rules(root / "rules.json", rows)
+                remember(rows)
                 if self.path == "/api/send-back":
                     server.result = ("REVISE", str(draft_path),
                                      sum(1 for r in rows if r["note"])) + (("feedback",) if feedback else ())
@@ -842,7 +1037,7 @@ def make_server(draft_path, root, port=0, downloads=None):
                     for r in body.get("rows") or []]
             if not rows:
                 return self._send(400, {"errors": ["no rows to export"]})
-            errors = validate(rows, teams, profile)
+            errors = validate(rows, teams, profile, tags)
             done = {row_key(r) for r in load_ledger(root / "exported.csv")}
             errors += [f"row {n + 1}: already exported" for n, r in enumerate(rows)
                        if row_key(r) in done]
@@ -855,8 +1050,8 @@ def make_server(draft_path, root, port=0, downloads=None):
                 path = write_export(rows, root / "out", root / "exported.csv", datetime.now(), profile)
             except OSError as e:
                 return self._send(500, {"errors": [f"nothing was exported: {e}"]})
-            remember_rules(root / "rules.json", [r for r in body["rows"] if isinstance(r, dict)])
             server.result = ("EXPORTED", str(path), len(rows))
+            remember(body["rows"])
             try:
                 clear_drafts(draft_path, root / "out", body["rows"])
             except OSError as e:  # the export itself is done; only the tidying up failed
@@ -959,6 +1154,7 @@ def open_review_server(draft_path, root, port=REVIEW_PORT, downloads=None):
 def cmd_review(args):
     import signal
     require_usable(args.root)
+    load_draft(args.draft)
     downloads = args.downloads
     if downloads is None:
         downloads = load_profile(args.root / "profile.json")["downloads"]
@@ -1002,17 +1198,47 @@ def _print_rows(rows):
 def cmd_compute(args):
     root = args.root
     require_usable(root)
+    if not args.force and Path(args.output).exists() and load_draft(args.output).get("saved"):
+        raise DataError(f"{args.output} holds edits saved on the review page: reopen it with `review`, "
+                        "or replace it with --force")
     profile = load_profile(root / "profile.json")
     teams = load_teams(root / "teams.json")
-    rows = compute(read_json(args.tasks), load_rules(root / "rules.json"), profile)
-    new = filter_new(rows, load_ledger(root / "exported.csv"))
+    rows = compute(load_tasks(args.tasks), load_rules(root / "rules.json"), profile)
+    ledger = load_ledger(root / "exported.csv")
+    new = filter_new(rows, ledger)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     write_json(args.output, {"rows": new})
     _print_rows(new)
-    for e in validate(new, teams, profile):
+    for e in validate(new, teams, profile, offered_tags(root / "teams.json", profile)):
         if "hours must be" not in e:  # blank hours already show as "no time recorded"
             print(f"  needs fixing on the page: {e}")
     print(f"{len(new)} rows drafted, {len(rows) - len(new)} already exported → {args.output}")
+    # A row reworded on the page before its export doesn't match its notes any more.
+    dates, drafted = {r["date"] for r in new}, {row_key(r) for r in rows}
+    others = [r for r in ledger if r["Date"] in dates and row_key(r) not in drafted]
+    if others:
+        print("Already exported on these dates, worded differently; none of them may be drafted again:")
+        _print_ledger(others)
+
+
+def _print_ledger(rows):
+    for r in rows:
+        print(f"  {r['Date']}  {r['Hours']}  {r['Team']} / {r['Tag']}  {r['Description']}")
+
+
+def cmd_forget(args):
+    ledger = args.root / "exported.csv"
+    try:
+        gone = forget(ledger, args.date, args.description)
+    except OSError as e:
+        raise DataError(f"can't change {ledger}: {e.strerror}")
+    if gone:
+        print("Removed from exported.csv (the version before is in exported.backup.csv):")
+        _print_ledger(gone)
+        return 0
+    print(f"No exported row on {args.date} has that description. That day has:")
+    _print_ledger(r for r in load_ledger(ledger) if r["Date"] == args.date)
+    return 1
 
 
 def cmd_init(args):
@@ -1032,6 +1258,9 @@ def cmd_sessions(args):
 
 def main(argv=None):
     import argparse
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")  # a terminal that can't show a character
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", help="your data folder (default: $WORKLOG_HOME, else ~/.worklog)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1044,7 +1273,12 @@ def main(argv=None):
     c = sub.add_parser("compute", help="tasks JSON → draft rows")
     c.add_argument("tasks")
     c.add_argument("-o", "--output", help="default: out/draft.json in your data folder")
+    c.add_argument("--force", action="store_true", help="replace a draft that holds saved edits")
     c.set_defaults(func=cmd_compute)
+    f = sub.add_parser("forget", help="take a row out of exported.csv, so it can be exported again")
+    f.add_argument("date", help="YYYY-MM-DD")
+    f.add_argument("description", help="the row's full description")
+    f.set_defaults(func=cmd_forget)
     s = sub.add_parser("sessions", help="list Claude Code sessions between two dates")
     s.add_argument("start")
     s.add_argument("end")

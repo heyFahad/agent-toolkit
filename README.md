@@ -10,7 +10,7 @@ A personal git/PR workflow, Jira lifecycle, coding style, and writing-convention
 - [`writing-conventions`](plugins/writing-conventions): per-surface hyperlink/formatting rules, an anti-AI-slop humanizing pass
 - [`coding-style`](plugins/coding-style): a shareable ESLint config plus an auto-fix hook
 - [`dev-stack`](plugins/dev-stack): a `devstack` command that starts only the local services a change needs, on their own Node version, Doppler config and port, gated on health checks
-- [`timesheet`](plugins/timesheet): a `worklog` skill that turns rough notes, calendar events and Claude Code sessions into a reviewed CSV in the columns your time-tracking portal imports, and never exports a row twice. Your teams, rules and export record stay in `~/.worklog`. In Codex it only finds Claude Code sessions, and calendar writes rely on the skill asking first, with no hook behind it
+- [`timesheet`](plugins/timesheet): a `worklog` skill that turns rough notes, calendar events and Claude Code sessions into a reviewed CSV in the columns your time-tracking portal imports, and leaves out rows it already exported. Your teams, rules and export record stay in `~/.worklog`. In Codex it only finds Claude Code sessions, and calendar writes rely on the skill asking first, with no hook behind it
 
 Everything mandatory gets a hook, not just a paragraph asking an agent to remember it. See [AGENTS.md](AGENTS.md) for the handful of rules that stay as prose because no hook mechanism covers them everywhere yet.
 

@@ -13,6 +13,7 @@ SCRIPT = ROOT / "scripts" / "worklog.py"
 sys.path.insert(0, str(ROOT / "scripts"))
 import worklog  # noqa: E402
 
+NO_TEAMS = "teams.json: there are no teams yet, and your CSV has a team column"
 SHARED = ("profile.json", "teams.json", "logging-rules.md")
 
 
@@ -41,7 +42,7 @@ class Init(Folder):
         self.assertEqual(stat.S_IMODE(os.stat(self.root).st_mode), 0o700)
         self.assertTrue((self.root / "out").is_dir())
         self.assertFalse((self.root / "exported.csv").exists())
-        self.assertEqual(worklog.check(self.root, None), [])
+        self.assertEqual(worklog.check(self.root, None), [NO_TEAMS])
 
     def test_never_overwrites(self):
         worklog.init(self.root, None)
@@ -76,6 +77,7 @@ class Check(Folder):
     def setUp(self):
         super().setUp()
         worklog.init(self.root, None)
+        self.write("teams.json", {"tag_lists": {"a": ["X"]}, "teams": {"Acme": "a"}})
 
     def sample(self, data):
         path = self.d / "sample.csv"

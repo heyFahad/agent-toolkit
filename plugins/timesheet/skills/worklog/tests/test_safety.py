@@ -1,0 +1,375 @@
+"""What must hold when files are damaged, drafts are waiting, or a write fails halfway."""
+import contextlib
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+SCRIPT = ROOT / "scripts" / "worklog.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+import worklog  # noqa: E402
+
+B = "Acme - Development"
+HEADER = "Date,Hours,Tag,Description,Team,ExportedAt\r\n"
+
+
+def row(**kw):
+    return {"date": "2026-12-15", "hours": "01:00", "team": B, "tag": "Coding",
+            "description": "Work", "warnings": [], **kw}
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="my logs ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "data"
+        (self.root / "out").mkdir(parents=True)
+        for f in ("profile.json", "teams.json"):
+            (self.root / f).write_bytes((FIXTURES / f).read_bytes())
+        self.ledger = self.root / "exported.csv"
+        self.draft = self.root / "out" / "draft.json"
+
+    def write(self, name, data):
+        path = self.root / name
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        return path
+
+    def edit(self, name, **changes):
+        self.write(name, {**json.loads((self.root / name).read_text(encoding="utf-8")), **changes})
+
+    def drop_columns(self, *fields):
+        p = json.loads((self.root / "profile.json").read_text(encoding="utf-8"))
+        self.edit("profile.json", columns=[c for c in p["columns"] if c.get("field") not in fields])
+
+    def cli(self, *args, **env):
+        return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *map(str, args)],
+                              capture_output=True, text=True, timeout=10, env={**os.environ, **env},
+                              errors="replace")
+
+    def serve(self, rows=None, draft=None):
+        draft = draft or self.draft
+        draft.write_text(json.dumps({"rows": rows or [row()]}))
+        self.server = worklog.make_server(draft, self.root, port=0)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def call(self, path, body=None, timeout=5, **headers):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
+                                     None if body is None else json.dumps(body).encode(), headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+
+class DamagedLedger(Folder):
+    LINE = f"2026-12-15,01:00,Coding,Work,{B},x\r\n"
+    DAMAGED = {
+        "dates rewritten by a spreadsheet": (HEADER + LINE.replace("2026-12-15", "12/15/26"), "line 2"),
+        "hours rewritten by a spreadsheet": (HEADER + LINE.replace("01:00", "1:00:00"), "line 2"),
+        "semicolons": ((HEADER + LINE).replace(",", ";"), "header"),
+        "no header": (LINE, "header"),
+        "a missing cell": (HEADER + LINE + "2026-12-16,01:00\r\n", "line 3"),
+    }
+
+    def test_check_and_compute_name_the_line(self):
+        tasks = self.write("out/tasks.json", [{"date": "2026-12-15", "description": "Work", "ranges": []}])
+        for name, (text, where) in self.DAMAGED.items():
+            with self.subTest(name):
+                self.ledger.write_bytes(text.encode())
+                found = " ".join(worklog.check(self.root, None))
+                self.assertIn("exported.csv", found)
+                self.assertIn(where, found)
+                r = self.cli("compute", tasks)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertFalse(self.draft.exists())
+
+    def test_other_encodings_are_reported(self):
+        self.ledger.write_bytes((HEADER + self.LINE.replace("Work", "Café")).encode("mac-roman"))
+        self.assertIn("exported.csv isn't UTF-8 text", worklog.check(self.root, None))
+
+    def test_many_damaged_lines_are_summed_up(self):
+        self.ledger.write_text(HEADER + self.LINE.replace("2026-12-15", "12/15/26") * 40)
+        self.assertLess(len(worklog.check(self.root, None)), 6)
+
+    def test_damage_during_a_review_stops_finalize(self):
+        self.ledger.write_text(HEADER + self.LINE)
+        self.serve()
+        self.ledger.write_text(HEADER + self.LINE.replace("2026-12-15", "12/15/26"))
+        code, body = self.call("/api/finalize", {"rows": [row()]})
+        self.assertEqual(code, 500)
+        self.assertIn("exported.csv line 2", body["errors"][0])
+        self.assertEqual(list((self.root / "out").glob("*.csv")), [])
+
+
+class BrokenDraft(Folder):
+    def test_review_refuses_a_draft_it_cannot_show(self):
+        for text in (None, '{"rows": [', "[]", '{"rows": {}}', '{"rows": ["x"]}'):
+            with self.subTest(text):
+                if text:
+                    self.draft.write_text(text)
+                r = self.cli("review", "--port", "0")
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("draft.json", r.stderr)
+                self.assertNotIn("REVIEW_URL", r.stdout)
+                self.assertNotIn("Traceback", r.stderr)
+
+    def test_a_draft_broken_during_the_review_is_reported_to_the_page(self):
+        self.serve()
+        self.draft.write_text("{")
+        code, body = self.call("/api/state")
+        self.assertEqual(code, 500)
+        self.assertIn("draft.json line 1", body["errors"][0])
+
+
+class FailuresAroundAnExport(Folder):
+    def test_a_rule_that_cannot_be_saved_does_not_hide_the_export(self):
+        self.serve()
+        self.write("rules.json", "{")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.call("/api/finalize", {"rows": [row(remember=True, original="work")]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.server.result[0], "EXPORTED")
+        self.assertIn("rules.json", err.getvalue())
+        self.assertFalse(self.draft.exists())
+
+    def test_a_rule_that_cannot_be_saved_does_not_block_saving(self):
+        self.serve()
+        self.write("rules.json", "null")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.call("/api/save", {"rows": [row(remember=True)]})[0], 200)
+
+    def export(self):
+        worklog.write_export([row()], self.root / "out", self.ledger, datetime(2026, 12, 20),
+                             worklog.load_profile(self.root / "profile.json"))
+
+    def test_no_csv_is_left_when_the_ledger_cannot_be_written(self):
+        before = (HEADER + DamagedLedger.LINE.replace("Work", "Old")).encode()
+        self.ledger.write_bytes(before)
+        self.ledger.chmod(0o400)
+        with self.assertRaises(OSError):
+            self.export()
+        self.assertEqual(os.listdir(self.root / "out"), [])
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_the_ledger_is_put_back_when_the_csv_cannot_be_finished(self):
+        for before in (None, (HEADER + DamagedLedger.LINE.replace("Work", "Old")).encode().rstrip()):
+            with self.subTest(before):
+                if before:
+                    self.ledger.write_bytes(before)
+                with mock.patch.object(worklog.os, "replace", side_effect=OSError("disk full")), \
+                        self.assertRaises(OSError):
+                    self.export()
+                self.assertEqual(os.listdir(self.root / "out"), [])
+                self.assertEqual(self.ledger.read_bytes() if self.ledger.exists() else None, before)
+
+
+class SavedDrafts(Folder):
+    def setUp(self):
+        super().setUp()
+        self.tasks = self.write("out/tasks.json", [{"date": "2026-12-15", "description": "New",
+                                                    "ranges": ["2:00-3:00"]}])
+
+    def test_compute_keeps_a_draft_saved_from_the_page(self):
+        worklog.save_draft(self.draft, [row(note="split this")])
+        before = self.draft.read_bytes()
+        r = self.cli("compute", self.tasks)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--force", r.stderr)
+        self.assertEqual(self.draft.read_bytes(), before)
+        self.assertEqual(self.cli("compute", self.tasks, "--force").returncode, 0)
+        self.assertIn("New", self.draft.read_text())
+
+    def test_compute_replaces_a_draft_nobody_edited(self):
+        self.assertEqual(self.cli("compute", self.tasks).returncode, 0)
+        self.assertEqual(self.cli("compute", self.tasks).returncode, 0)
+
+    def test_finalize_leaves_other_drafts_alone(self):
+        for name in ("draft-nov.json", "tasks-nov.json"):
+            self.write(f"out/{name}", {"rows": []})
+        self.serve()
+        self.assertEqual(self.call("/api/finalize", {"rows": [row()]})[0], 200)
+        left = os.listdir(self.root / "out")
+        self.assertIn("draft-nov.json", left)
+        self.assertIn("tasks-nov.json", left)
+        self.assertNotIn("draft.json", left)
+        self.assertNotIn("tasks.json", left)
+
+    def test_finalizing_a_named_draft_clears_its_own_tasks(self):
+        self.write("out/tasks-nov.json", [])
+        self.serve(draft=self.root / "out" / "draft-nov.json")
+        self.assertEqual(self.call("/api/finalize", {"rows": [row()]})[0], 200)
+        left = os.listdir(self.root / "out")
+        self.assertIn("tasks.json", left)
+        self.assertNotIn("tasks-nov.json", left)
+        self.assertNotIn("draft-nov.json", left)
+
+
+class ExportedRows(Folder):
+    def setUp(self):
+        super().setUp()
+        self.ledger.write_bytes((HEADER + f"2026-12-15,01:00,Coding,Fix the login,{B},x\r\n"
+                                 f"2026-12-15,00:30,Meeting,Daily standup,{B},x\r\n").encode())
+        self.before = self.ledger.read_bytes()
+
+    def test_forget_removes_one_row_and_keeps_a_backup(self):
+        r = self.cli("forget", "2026-12-15", "fix  the LOGIN")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Fix the login", r.stdout)
+        self.assertEqual([x["Description"] for x in worklog.load_ledger(self.ledger)], ["Daily standup"])
+        self.assertEqual((self.root / "exported.backup.csv").read_bytes(), self.before)
+
+    def test_forget_lists_that_days_rows_when_none_match(self):
+        r = self.cli("forget", "2026-12-15", "Login")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Daily standup", r.stdout)
+        self.assertEqual(self.ledger.read_bytes(), self.before)
+
+    def test_compute_shows_what_those_dates_already_have(self):
+        tasks = self.write("out/tasks.json", [{"date": "2026-12-15", "description": "Repair the login page",
+                                               "ranges": ["2:00-3:00"]}])
+        out = self.cli("compute", tasks).stdout
+        self.assertIn("Already exported", out)
+        self.assertIn("Fix the login", out)
+
+
+class TeamsAndTags(Folder):
+    def test_without_a_team_column_every_listed_tag_is_allowed(self):
+        self.drop_columns("team")
+        self.write("teams.json", {"tag_lists": {"general": ["Meeting"]}, "teams": {}})
+        self.assertEqual(worklog.check(self.root, None), [])
+        self.serve()
+        self.assertEqual(self.call("/api/state")[1]["tags"], ["Meeting"])
+        self.assertEqual(self.call("/api/finalize", {"rows": [row(team="", tag="Meeting")]})[0], 200)
+
+    def test_check_says_when_a_column_has_nothing_to_choose(self):
+        self.write("teams.json", {"tag_lists": {"general": ["Meeting"]}, "teams": {}})
+        self.assertIn("no teams yet", " ".join(worklog.check(self.root, None)))
+        self.drop_columns("team")
+        self.write("teams.json", {"tag_lists": {}, "teams": {}})
+        self.assertIn("no tags yet", " ".join(worklog.check(self.root, None)))
+        self.drop_columns("tag")
+        self.assertEqual(worklog.check(self.root, None), [])
+
+    def test_names_with_outer_spaces_are_refused(self):
+        self.write("teams.json", {"tag_lists": {"a": ["Coding "]}, "teams": {"Acme ": "a"}})
+        found = " ".join(worklog.check(self.root, None))
+        self.assertIn("'Acme '", found)
+        self.assertIn("'Coding '", found)
+
+
+class LocalServer(Folder):
+    def setUp(self):
+        super().setUp()
+        self.serve()
+
+    def test_other_host_names_are_refused(self):
+        for host in ("evil.example", f"evil.example:{self.port}", "127.0.0.1:1"):
+            with self.subTest(host):
+                for path, body in (("/", None), ("/api/state", None), ("/api/save", {"rows": []})):
+                    self.assertEqual(self.call(path, body, Host=host)[0], 403)
+
+    def test_localhost_can_load_and_save(self):
+        host = f"localhost:{self.port}"
+        self.assertEqual(self.call("/api/state", Host=host)[0], 200)
+        self.assertEqual(self.call("/api/save", {"rows": [row()]}, Host=host, Origin=f"http://{host}")[0], 200)
+
+    def test_an_idle_connection_does_not_block_the_page(self):
+        with socket.create_connection(("127.0.0.1", self.port)):
+            time.sleep(0.1)
+            start = time.monotonic()
+            self.assertEqual(self.call("/api/state")[0], 200)
+            self.assertLess(time.monotonic() - start, 3)
+
+
+class WrongShapes(Folder):
+    def test_rules(self):
+        self.ledger.write_bytes(HEADER.encode())
+        for rules in (None, {}, ["x"], [{"pattern": "x", "team": []}], [{"pattern": "x", "description": 5}],
+                      [{"pattern": 5}]):
+            with self.subTest(rules):
+                self.write("rules.json", rules if rules is not None else "null")
+                self.assertIn("rules.json", " ".join(worklog.check(self.root, None)))
+
+    def test_tasks(self):
+        good = {"date": "2026-12-15", "description": "x"}
+        for tasks in ({}, None, ["x"], [{"date": "2026-12-15"}], [{"description": "x"}],
+                      [{**good, "ranges": "2:00-3:00"}], [{**good, "team": 5}]):
+            with self.subTest(tasks):
+                r = self.cli("compute", self.write("out/tasks.json", tasks if tasks is not None else "null"))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("tasks.json", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+
+    def test_a_task_may_leave_out_team_tag_and_ranges(self):
+        path = self.write("out/tasks.json", [{"date": "2026-12-15", "description": "x", "team": None}])
+        self.assertEqual(self.cli("compute", path).returncode, 0)
+
+
+class Setup(Folder):
+    def sample(self, text, encoding):
+        path = self.root / "sample.csv"
+        path.write_bytes(text.encode(encoding))
+        return worklog.sample_problems(worklog.load_profile(self.root / "profile.json"), path)
+
+    def test_samples_in_other_encodings(self):
+        head = "Date,Hours,Tag,Description,Team\r\n"
+        self.assertEqual(self.sample(head, "utf-16"), [])
+        p = json.loads((self.root / "profile.json").read_text(encoding="utf-8"))
+        cols = [{**c, "header": "Durée " if c["field"] == "hours" else c["header"]} for c in p["columns"]]
+        self.edit("profile.json", columns=cols)
+        self.assertEqual(self.sample(head.replace("Hours", "Durée "), "cp1252"), [])
+
+    def test_a_first_run_reports_only_the_missing_profile(self):
+        (self.root / "profile.json").unlink()
+        (self.root / "teams.json").unlink()
+        self.assertEqual(len(worklog.check(self.root, None)), 1)
+
+    def test_a_shared_folder_without_a_profile_is_named(self):
+        shared = self.root / "shared"
+        shared.mkdir()
+        with self.assertRaises(worklog.DataError) as e:
+            worklog.init(self.root / "new", shared)
+        self.assertIn("shared", str(e.exception))
+        self.assertNotIn("worklog.py init", str(e.exception))
+
+    def test_a_terminal_that_is_not_utf8(self):
+        tasks = self.write("out/tasks.json", [{"date": "2026-12-15", "description": "→ żółć", "ranges": []}])
+        r = self.cli("compute", tasks, PYTHONIOENCODING="latin-1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class PageSource(unittest.TestCase):
+    page = worklog.PAGE.read_text(encoding="utf-8")
+
+    def test_a_failed_load_is_shown(self):
+        self.assertIn("Couldn't load the draft", self.page)
+        # Saving then would replace the unreadable draft with an empty one.
+        failed = self.page.split("Couldn't load the draft")[0].rsplit("catch", 1)[1]
+        for button in ("finalize", "save", "sendback", "sendmore", "discard"):
+            self.assertIn(f'"{button}"', failed)
+
+    def test_day_hours_are_whole_minutes(self):
+        self.assertIn("Math.round(state.day_hours[key] * 60)", self.page)
+
+
+if __name__ == "__main__":
+    unittest.main()

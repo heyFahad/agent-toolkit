@@ -20,8 +20,8 @@ for work that has no recorded time.
   person or company is in a data folder: `--root`, `$WORKLOG_HOME`, or `~/.worklog`.
 - It isn't `${CLAUDE_PLUGIN_DATA}`, which is deleted by default when the plugin is uninstalled: the
   export record has to outlive the plugin.
-- `init` makes the folder readable only by its owner, since `people.json` holds other people's
-  emails. `init --from` copies the profile, teams and rules of a shared setup, and nothing else.
+- `init` creates the folder readable only by its owner, since `people.json` holds other people's
+  emails. A folder that already exists keeps its permissions. `init --from` copies the profile, teams and rules of a shared setup, and nothing else.
 - `check` validates every file. `compute` and `review` run the same checks and stop on anything that
   would break a draft or an export. Lesser problems (a saved choice for a renamed team) only warn.
 
@@ -30,9 +30,14 @@ for work that has no recorded time.
 - `columns` in `profile.json` is the template: headers, order, formats and fixed values.
 - `exported.csv`, the ledger, keeps its own fixed columns, so a portal changing its format never
   breaks the duplicate check. The previous version is kept in `exported.backup.csv`, written before
-  each export; if that fails, nothing is exported.
+  each change; if that fails, nothing is exported.
+- The ledger is checked line by line before every draft and export. A spreadsheet that saves it
+  rewrites its dates, and then no row would match and everything would be exported twice.
+- `forget` takes one row out, for corrections, so nobody has to edit the ledger by hand.
 - A row was already exported when its date and description match the ledger, ignoring case and
-  spacing. Team and tag are left out because they are often changed on the page.
+  spacing. Team and tag are left out because they are often changed on the page. A row reworded on
+  the page no longer matches its notes, so `compute` also lists what those dates already have, for the
+  skill to compare by meaning.
 - A finalized CSV is also copied to the downloads folder under one fixed name, replacing the last
   copy, so it's easy to drag into a portal. The old copy is deleted first, so the new one sorts as
   recent.
@@ -49,9 +54,12 @@ for work that has no recorded time.
 
 ## Review
 
-- A local page served by the script. Finalize validates, writes the CSV and the ledger in one step,
-  so the two can't drift apart.
-- The script clears the drafts after an export, not a hook: Finalize happens in the browser, where no
+- A local page served by the script. Finalize validates, then writes the CSV and the ledger together:
+  if either fails, neither is kept.
+- The server answers only to `127.0.0.1` and `localhost`, so another website can't read the page's
+  data by pointing its own name at that address.
+- A draft saved on the page is marked `saved`, and `compute` won't replace it without `--force`.
+- The script clears the draft and its tasks file after an export, not a hook: Finalize happens in the browser, where no
   hook runs. `last-export.json` keeps what the CSV drops, such as clock times.
 - **Send back to Claude** closes the page and prints `REVISE`. The draft is then edited directly,
   since computing it again would lose the person's edits.

@@ -14,10 +14,12 @@ Keep it short: the goal is a first CSV, and everything can be changed later.
    profile. It never overwrites a file. A shared folder brings the columns, teams and company
    rules, so skip to step 4, asking only which teams are theirs.
 3. **Set the columns** in `profile.json` from the sample's header, in the same order. Match each
-   header to a field below. Ask only about headers you can't match. With no sample, keep the
+   header to a field below. Ask only about headers you can't match, and about a date that reads two
+   ways (`02/03/2026`): day or month first? With no sample, keep the
    starter's Date, Hours, Description, Team, Tag.
 4. **Ask for their teams** (clients or projects), the tags each allows, and the portal's limit on
-   a description's length, if there is one. Skip teams or tags when the portal has no such column.
+   a description's length, if there is one. With no team column, put the tags in one list under
+   `tag_lists` and leave `teams` empty. With no tag column, give each team an empty list.
    Ticket prefixes, personal folders and company rules can wait until they come up.
 5. **Check it:** `worklog.py check --sample FILE` with the sample, or `worklog.py check`.
 6. **Show two example rows** as their CSV will have them, then go on with what they asked for.
@@ -82,6 +84,16 @@ optional: without it, teams take the page's palette in this file's order.
 | "Log standups under Acme from now on" | `rules.json`: `[{"pattern": "^daily standup$", "team": "…", "tag": "…", "description": "…"}]`, a case-insensitive regular expression; all but `pattern` optional |
 | "Breaks include…", "1:1s go under…", any other rule | `logging-rules.md`, in plain words |
 | "Share my setup" | A folder with only `profile.json`, `teams.json` and `logging-rules.md`, after removing what is personal. Never `people.json`, `rules.json` or `exported.csv`. |
-| "Export a row again" | Explain that its line in `exported.csv` has to go, and let the user remove it |
+| "Export a row again", "that row was wrong" | Follow "Changes asked for after exporting" in SKILL.md |
 
-Never edit `exported.csv`. Finalize keeps its previous version in `exported.backup.csv`.
+## A damaged `exported.csv`
+
+This file is how the skill knows what was exported, so nothing is drafted or exported while `check`
+finds a problem in it. The usual cause is opening and saving it in a spreadsheet, which rewrites the
+dates, hours or separators. Never repair it by guess, and never delete it: every row would be
+exported again.
+
+1. Compare it with `exported.backup.csv`, the version before the last export or `forget`. Rows added
+   since are the only ones the backup lacks; the last CSV in `out/` has them too.
+2. Show the user what you would restore, and do it once they agree, keeping the damaged file under
+   another name.

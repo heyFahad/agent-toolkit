@@ -15,7 +15,8 @@ hooks:
 # Work logs
 
 Turn a date range into a CSV holding only rows that were never exported before. Never write a
-CSV or touch `exported.csv` yourself: only the review page's **Finalize** does that.
+CSV or edit `exported.csv` yourself: only the review page's **Finalize** and the script's `forget`
+command change that record.
 
 **The script** is `scripts/worklog.py` in this skill:
 
@@ -35,7 +36,7 @@ person, not to this skill or the current project. Below, `DATA` stands for its f
 | `logging-rules.md` | This person's and company's own rules |
 | `rules.json` | Choices saved with the page's **Remember for next time** |
 | `people.json` | Names to email addresses |
-| `exported.csv` | Every row ever exported; never edit it |
+| `exported.csv` | Every row ever exported; never edit it or save it from a spreadsheet |
 | `out/` | Drafts and CSVs |
 
 ## 0. Check the data
@@ -48,11 +49,17 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/worklog.py" check
   [references/setup.md](references/setup.md), then carry on with what the user asked for.
 - The user only wants to change their data (a client, a tag, an email, the columns): do that
   from the same file and stop there.
-- It names problems: fix what is clear, ask about the rest, and run it again.
+- It names problems: fix what is clear, ask about the rest, and run it again. For problems in
+  `exported.csv`, follow "A damaged `exported.csv`" in that file.
 
 Then read two rules files: [references/logging-rules.md](references/logging-rules.md), the
 general ones, and `DATA/logging-rules.md`, the person's own. Where they disagree, the person's
 own win.
+
+**A waiting draft.** If `DATA/out/draft.json` exists and has `"saved": true`, it holds edits the
+user hasn't exported. Say which dates it covers and ask: reopen it (`review`), or replace it
+(`compute --force`)? To keep it and log other dates meanwhile, use another name for both files:
+`compute DATA/out/tasks-nov.json -o DATA/out/draft-nov.json`, then `review DATA/out/draft-nov.json`.
 
 ## 1. Inputs
 
@@ -114,7 +121,8 @@ A JSON list, one item per task per day:
 - A ticket key that starts with one of the profile's `ticket_prefixes` belongs to that team.
   For the rest, follow the rules files.
 - A tag must be one of that team's tags in `teams.json`. Unsure of a team or tag → leave it
-  empty; the page flags it. Leave out a field that has no column in the profile.
+  empty; the page flags it. When the profile has no `team` or `tag` column, leave that field out
+  of every task.
 - One line each, within the profile's `description_chars`. Do the grammar pass from the rules'
   Style section on every description before writing the file.
 - `rules.json` holds saved choices. `compute` applies the first match, so a saved choice beats
@@ -136,16 +144,19 @@ sizes, and `compute` warns about rows outside them.
 - A row under the minimum: merge it into the related row with the same ticket or topic.
 - Tell the user which evidence each split came from.
 - When you set or split rows in a draft directly, set `span` too: the clock ranges the page shows
-  and draws on the day's timeline.
+  and draws on the day's timeline, such as `"2:00–3:30, 4:00–4:30"` (`"9:00am–10:30"` when a bare
+  time would be read wrongly). `hours` is that time less any breaks, as `HH:MM`.
 
 ## 4. Compute and review
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/worklog.py" compute DATA/out/tasks.json
+python3 "${CLAUDE_SKILL_DIR}/scripts/worklog.py" compute "DATA/out/tasks.json"
 ```
 
 Give the printed summary in a few lines: rows drafted, rows skipped as already exported,
-warnings. Then start the page **in the background**:
+warnings. If it lists rows already exported on the same dates, compare them with the new ones by
+meaning: one that was reworded on the page before its export no longer matches its notes. Take such
+a row out of the draft and say so, or ask when unsure. Then start the page **in the background**:
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/scripts/worklog.py" review
@@ -165,8 +176,8 @@ Tell the user to adjust the rows and click **Finalize**. They can also:
 
 Don't poll: the background command exits when they finalize, close or send back.
 
-A saved `DATA/out/draft.json` holds the user's edits: never run `compute` over it again. To reopen
-it, run `review`.
+A saved draft holds the user's edits, so `compute` refuses to replace it. To reopen it, run
+`review`. Use `--force` only when the user said to drop those edits.
 
 ## 5. Finish
 
@@ -174,7 +185,7 @@ The command's last line says what happened:
 
 - `EXPORTED <path> <count>` → report the path and row count, and remind them to import it. A
   following `COPIED <path>` is the same file under a fixed name, replacing the last one: point
-  them to that copy. Finalize clears `draft*.json` and `tasks*.json` from `DATA/out` itself.
+  them to that copy. Finalize clears that draft and its tasks file from `DATA/out` itself.
 - `CANCELLED` → nothing was exported. `CANCELLED replaced by a newer review` means a later review
   took over: say nothing more about this one.
 - `REVISE <draft> <notes> [feedback]` → read the draft and rework it:
@@ -188,6 +199,10 @@ The command's last line says what happened:
     in a line or two what changed.
   - If the feedback states a rule for future runs, offer to add it to `DATA/logging-rules.md` or
     `rules.json`. Never change this skill's own files: an update replaces them.
-- Changes asked for after exporting: those rows are already in `exported.csv`. Build a new draft
-  of only the new or corrected rows, starting from `DATA/out/last-export.json`, which keeps the
-  clock times and calendar flags.
+- **Changes asked for after exporting.** New rows go in a new draft as usual. To correct a row that
+  was exported, the portal has to change too, since importing the new version adds to the old one:
+  1. Ask the user to delete the row in the portal, if they already imported it, and wait for their
+     word. If they would rather correct it there by hand, do nothing here.
+  2. Take it out of the record: `forget YYYY-MM-DD "its full description"`.
+  3. Draft the corrected row from `DATA/out/last-export.json`, which keeps the last export's clock
+     times and calendar flags, and review it as usual.

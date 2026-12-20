@@ -45,5 +45,6 @@ instruction, or a yes from an earlier run, doesn't count. Create only the ones p
 guests and without a video link, then use each title as that row's description with
 `"calendar": true`. If the user picks none, leave the rows as they are.
 
-In Claude Code this skill also asks before every calendar write, as a second check. Other agents may
-not have that, so the question above is the safeguard there.
+As a second check, Claude Code also asks before a connector's `create_event`, `update_event` or
+`delete_event` runs. Connectors with other tool names, and other agents, don't have that check, so the
+question above is the real safeguard.

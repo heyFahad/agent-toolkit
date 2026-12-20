@@ -208,7 +208,7 @@ class ClearDrafts(unittest.TestCase):
 
     post = Review.post
     tearDown = Review.tearDown
-    WORKING = ["draft.json", "draft.before-split.json", "tasks.json"]
+    WORKING = ["draft.json", "tasks.json"]
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

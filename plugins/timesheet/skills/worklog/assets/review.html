@@ -445,7 +445,14 @@ Object.entries({ "--motion-pop": `${MOTION.pop}ms ${MOTION.fadeEase}`,
   .forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
 // Days outside the profile's day_hours (6–10 by default, aiming for 8) are flagged in amber, not red: they can be right (a half day, a late release), so they only
 // ask for a second look. Hours already exported for the day count too.
-const dayMins = (key) => state.day_hours[key] * 60;
+const dayMins = (key) => Math.round(state.day_hours[key] * 60);
+
+// The draft and settings from the script. A file it can't read comes back as a list of errors.
+async function loadState() {
+  const res = await fetch("/api/state"), body = await res.json();
+  if (!res.ok) throw new Error((body.errors || ["the review server failed"]).join("\n"));
+  return body;
+}
 
 const toMin = (h) => (HOURS.test(h || "") ? +h.slice(0, 2) * 60 + +h.slice(3) : 0);
 const fmtLong = (m) => (m >= 60 ? `${Math.floor(m / 60)}h` + (m % 60 ? ` ${m % 60}m` : "") : `${m}m`);
@@ -1723,11 +1730,11 @@ $("discard").onclick = async () => {
     text: "Every edit since the last save is lost, and the rows go back to the saved draft.",
     yes: "Discard changes", danger: true }))) return;
   try {
-    const saved = await (await fetch("/api/state")).json();
+    const saved = await loadState();
     state.rows = saved.rows;
     state.feedback = saved.feedback || "";
   } catch (e) {
-    show("err", "Lost contact with the review server. Nothing was discarded.");
+    show("err", "Couldn't load the saved draft, so nothing was discarded.\n" + e.message);
     return;
   }
   dirty = false;
@@ -1752,7 +1759,14 @@ $("cancel").onclick = async () => {
 window.addEventListener("beforeunload", (e) => { if (dirty) e.preventDefault(); });
 
 (async () => {
-  state = await (await fetch("/api/state")).json();
+  try {
+    state = await loadState();
+  } catch (e) {
+    // Saving now would replace the draft with an empty one: only closing the review is left.
+    for (const id of ["finalize", "save", "sendback", "sendmore", "discard"]) $(id).disabled = true;
+    show("err", "Couldn't load the draft. Ask Claude to fix this and open the review again.\n" + e.message);
+    return;
+  }
   document.body.classList.toggle("no-team", !state.fields.team);
   document.body.classList.toggle("no-tag", !state.fields.tag);
   const dates = state.rows.map((r) => r.date).filter((d) => DATE.test(d || "")).sort();
