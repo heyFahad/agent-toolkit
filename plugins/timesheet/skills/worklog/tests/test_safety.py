@@ -329,6 +329,13 @@ class KilledExports(Folder):
         self.assertEqual(len(json.loads(self.draft.read_text())["rows"]), 1)
         self.assertEqual(self.ledger.read_bytes(), self.OLD)
 
+    def test_forget_waits_for_an_export_that_started_after_the_program(self):
+        self.ledger.write_bytes(self.OLD)
+        self.killed("os._exit(9)")
+        worklog.forget(self.ledger, "2026-12-14", "Old")
+        self.assertEqual(worklog.load_ledger(self.ledger), [])  # the export's row was undone, not kept
+        self.assertFalse((self.root / "out" / worklog.UNFINISHED_EXPORT).exists())
+
     def test_an_export_killed_after_its_csv_exists_is_kept(self):
         self.ledger.write_bytes(self.OLD)
         self.killed("real(*a); os._exit(9)")
@@ -357,6 +364,27 @@ class InterruptedWrites(Folder):
             worklog.write_json(path, [{"match": "\ud800"}])
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(sorted(os.listdir(self.root)), ["out", "profile.json", "rules.json", "teams.json"])
+
+    def test_two_writers_of_one_file_do_not_share_a_temporary_file(self):
+        path = self.root / "rules.json"
+        (self.root / ".rules.json.tmp").mkdir()  # stands in for another review's write in progress
+        worklog.write_json(path, [{"match": "standup"}])
+        self.assertEqual(json.loads(path.read_text()), [{"match": "standup"}])
+
+    def test_forget_killed_partway_leaves_the_record_whole(self):
+        self.ledger.write_bytes((HEADER + f"2026-12-14,01:00,Coding,Old,{B},x\r\n"
+                                 + f"2026-12-15,01:00,Coding,Work,{B},x\r\n").encode())
+        before = self.ledger.read_bytes()
+        code = (
+            "import os, sys\n"
+            f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+            "import worklog\n"
+            "def die(*a):\n"
+            "    os._exit(9)\n"
+            "worklog.csv.DictWriter.writerows = die\n"
+            f"worklog.forget({str(self.ledger)!r}, '2026-12-14', 'Old')\n")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], timeout=10).returncode, 9)
+        self.assertEqual(self.ledger.read_bytes(), before)
 
 
 class SavedDrafts(Folder):

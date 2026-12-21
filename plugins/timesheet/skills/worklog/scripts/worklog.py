@@ -47,16 +47,27 @@ def read_json(path):
         raise DataError(f"can't read {path}: {e.strerror}")
 
 
-def write_json(path, data):
-    """Replace the file whole: a write that fails partway leaves the last good copy."""
+def replace_whole(path, write):
+    """Write a file through `write(f)` into a temporary file of its own, then rename it into place.
+
+    A write that fails or is killed partway leaves the last good copy, and two programs
+    writing the same file never share a temporary file.
+    """
+    import tempfile
     path = Path(path)
-    temp = path.with_name(f".{path.name}.tmp")
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        temp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
+            write(f)
         os.replace(temp, path)
     except BaseException:
-        temp.unlink(missing_ok=True)
+        Path(temp).unlink(missing_ok=True)
         raise
+
+
+def write_json(path, data):
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    replace_whole(path, lambda f: f.write(text))
 
 
 FIELDS = ("date", "hours", "description", "team", "tag")
@@ -72,12 +83,14 @@ def _whole(value):
 def _full_date(fmt):
     """True when a date written with `fmt` still says its day, month and year.
 
-    Two years of dates must all come out different: a weekday name in place of the day of
-    the month would give dates a week apart the same text.
+    Two years of dates, and the first and last day of each year this century, must all come
+    out different: a weekday name in place of the day would give dates a week apart the same
+    text, and in place of the year, dates some years apart.
     """
     if not isinstance(fmt, str):
         return False
     days = [Date(2025, 1, 1) + timedelta(n) for n in range(730)]
+    days += [Date(y, m, d) for y in range(2000, 2100) if y not in (2025, 2026) for m, d in ((1, 1), (12, 31))]
     return len({d.strftime(fmt) for d in days}) == len(days)
 
 
@@ -351,6 +364,11 @@ def forget(path, date, description):
     """Take a row out of the ledger, so it can be exported again. Returns the rows removed."""
     path = Path(path)
     with ledger_lock(path.parent):
+        # An export that started after this program did is finished or undone first, so the
+        # record rewritten below holds only rows that were really exported.
+        recovered = recover_export(path.parent / "out", path)
+        if recovered:
+            print(recovered, file=sys.stderr)
         return _forget(path, date, description)
 
 
@@ -360,14 +378,12 @@ def _forget(path, date, description):
     gone = [r for r in rows if row_key(r) == key]
     if gone:
         backup_ledger(path)
-        try:
-            with path.open("w", newline="", encoding="utf-8") as f:
-                w = csv.DictWriter(f, fieldnames=LEDGER_FIELDS)
-                w.writeheader()
-                w.writerows(r for r in rows if row_key(r) != key)
-        except OSError:
-            shutil.copyfile(path.with_name("exported.backup.csv"), path)
-            raise
+
+        def write(f):
+            w = csv.DictWriter(f, fieldnames=LEDGER_FIELDS)
+            w.writeheader()
+            w.writerows(r for r in rows if row_key(r) != key)
+        replace_whole(path, write)
     return gone
 
 
@@ -1274,8 +1290,19 @@ query($q: String!, $login: String!, $after: String) {
   search(query: $q, type: ISSUE, first: 50, after: $after) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest { number title url author { login } repository { nameWithOwner }
-      reviews(first: 100, author: $login) { nodes { submittedAt state } } } }
+      id reviews(last: 100, author: $login) { ...Reviews } } }
   }
+}
+fragment Reviews on PullRequestReviewConnection {
+  pageInfo { hasPreviousPage startCursor } nodes { submittedAt state }
+}"""
+
+EARLIER_REVIEWS_QUERY = """
+query($id: ID!, $login: String!, $before: String!) {
+  node(id: $id) { ... on PullRequest { reviews(last: 100, before: $before, author: $login) { ...Reviews } } }
+}
+fragment Reviews on PullRequestReviewConnection {
+  pageInfo { hasPreviousPage startCursor } nodes { submittedAt state }
 }"""
 
 
@@ -1318,7 +1345,19 @@ def pr_reviews(start, end, gh=_gh):
             args += ["-f", f"after={after}"]
         page = gh(args)["data"]["search"]
         for p in page["nodes"]:
-            for review in (p or {}).get("reviews", {}).get("nodes", []):
+            if not p:
+                continue
+            # Reviews come newest last, a hundred at a time: read back until the range starts.
+            batch, submitted = p["reviews"], []
+            while True:
+                submitted = batch["nodes"] + submitted
+                times = [r["submittedAt"] for r in batch["nodes"] if r.get("submittedAt")]
+                if not batch["pageInfo"]["hasPreviousPage"] or (times and _local(min(times)) < begin):
+                    break
+                batch = gh(["api", "graphql", "-f", f"query={EARLIER_REVIEWS_QUERY}", "-f", f"id={p['id']}",
+                            "-f", f"login={login}", "-f", f"before={batch['pageInfo']['startCursor']}"]
+                           )["data"]["node"]["reviews"]
+            for review in submitted:
                 if not review.get("submittedAt"):
                     continue  # still pending
                 at = _local(review["submittedAt"])

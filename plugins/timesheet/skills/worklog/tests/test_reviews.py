@@ -13,22 +13,30 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import worklog  # noqa: E402
 
 
-def pr(number, *submitted, title="Retry webhooks", author="sam"):
-    return {"number": number, "title": title, "url": f"https://github.com/acme/api/pull/{number}",
-            "author": {"login": author}, "repository": {"nameWithOwner": "acme/api"},
-            "reviews": {"nodes": [{"submittedAt": t, "state": s} for t, s in submitted]}}
+def reviews(submitted, earlier=None):
+    return {"pageInfo": {"hasPreviousPage": earlier is not None, "startCursor": earlier},
+            "nodes": [{"submittedAt": t, "state": s} for t, s in submitted]}
+
+
+def pr(number, *submitted, title="Retry webhooks", author="sam", earlier=None):
+    return {"id": f"PR_{number}", "number": number, "title": title,
+            "url": f"https://github.com/acme/api/pull/{number}", "author": {"login": author},
+            "repository": {"nameWithOwner": "acme/api"}, "reviews": reviews(submitted, earlier)}
 
 
 class FakeGitHub:
     """Answers `gh api user` and the search, one page per call."""
 
-    def __init__(self, *pages):
-        self.pages, self.calls = list(pages), []
+    def __init__(self, *pages, older=None):
+        self.pages, self.calls, self.older = list(pages), [], older or {}
 
     def __call__(self, args):
         self.calls.append(args)
         if args[:2] == ["api", "user"]:
             return {"login": "me"}
+        before = next((a[len("before="):] for a in args if a.startswith("before=")), None)
+        if before:
+            return {"data": {"node": {"reviews": self.older[before]}}}
         nodes = self.pages.pop(0)
         return {"data": {"search": {"nodes": nodes,
                                     "pageInfo": {"hasNextPage": bool(self.pages), "endCursor": "next"}}}}
@@ -73,6 +81,15 @@ class Reviews(unittest.TestCase):
         self.assertIn("reviewed-by:me -author:me", search)
         self.assertIn("updated:>=2026-12-14", search)  # FROM's local midnight is the 14th in UTC
         self.assertIn("after=next", " ".join(gh.calls[2]))
+
+    def test_a_pull_request_with_many_reviews_is_read_back_to_the_dates(self):
+        gh = FakeGitHub([pr(7, ("2026-12-16T08:00:00Z", "APPROVED"), earlier="c1")], older={
+            "c1": reviews([("2026-12-15T08:00:00Z", "COMMENTED")], earlier="c0"),
+            "c0": reviews([("2026-12-10T08:00:00Z", "COMMENTED")], earlier="never read"),
+        })
+        found = worklog.pr_reviews("2026-12-15", "2026-12-15", gh)
+        self.assertEqual([(r["date"], r["at"]) for r in found], [("2026-12-15", ["13:00"])])
+        self.assertNotIn("before=never read", [a for call in gh.calls for a in call])
 
     def test_without_gh_says_so_and_skips(self):
         with tempfile.TemporaryDirectory() as empty:
