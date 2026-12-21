@@ -8,7 +8,7 @@ import os
 import shutil
 import sys
 import re
-from datetime import date as Date
+from datetime import date as Date, timedelta
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -48,7 +48,15 @@ def read_json(path):
 
 
 def write_json(path, data):
-    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    """Replace the file whole: a write that fails partway leaves the last good copy."""
+    path = Path(path)
+    temp = path.with_name(f".{path.name}.tmp")
+    try:
+        temp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 FIELDS = ("date", "hours", "description", "team", "tag")
@@ -62,11 +70,15 @@ def _whole(value):
 
 
 def _full_date(fmt):
-    """True when a date written with `fmt` still says its day, month and year."""
+    """True when a date written with `fmt` still says its day, month and year.
+
+    Two years of dates must all come out different: a weekday name in place of the day of
+    the month would give dates a week apart the same text.
+    """
     if not isinstance(fmt, str):
         return False
-    texts = {Date(*d).strftime(fmt) for d in ((2026, 12, 15), (2025, 12, 15), (2026, 11, 15), (2026, 12, 14))}
-    return len(texts) == 4
+    days = [Date(2025, 1, 1) + timedelta(n) for n in range(730)]
+    return len({d.strftime(fmt) for d in days}) == len(days)
 
 
 def _column_problems(columns):
@@ -298,6 +310,8 @@ def load_ledger(path):
                 problems.append(f"{at}: the date '{row['Date']}' isn't YYYY-MM-DD")
             if not re.fullmatch(r"\d{2}:[0-5]\d", row["Hours"]):
                 problems.append(f"{at}: the hours '{row['Hours']}' aren't HH:MM")
+            if not row["Description"].strip():
+                problems.append(f"{at}: the description is empty")
             rows.append(row)
     except csv.Error as e:
         raise DataError(f"{path.name} line {reader.line_num}: {e}")
@@ -1263,6 +1277,16 @@ def _print_rows(rows):
 
 def cmd_compute(args):
     root = args.root
+    # Under the lock, an export that started after main() looked is finished or undone first,
+    # so the record read below matches what was really exported.
+    with ledger_lock(root) if root.is_dir() else contextlib.nullcontext():
+        recovered = recover_export(root / "out", root / "exported.csv")
+        if recovered:
+            print(recovered, file=sys.stderr)
+        _compute(args, root)
+
+
+def _compute(args, root):
     require_usable(root)
     if not args.force and Path(args.output).exists() and load_draft(args.output).get("saved"):
         raise DataError(f"{args.output} holds edits saved on the review page: reopen it with `review`, "

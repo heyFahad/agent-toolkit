@@ -374,11 +374,11 @@
   <span class="spacer"></span>
   <!-- Each button sits in a span that carries its tip: a disabled button gets no hover events. -->
   <span class="tipwrap"><button class="quiet" id="cancel">Close review</button></span>
-  <span class="tipwrap"><button id="discard">Discard changes</button></span>
-  <span class="tipwrap"><button id="save">Save draft</button></span>
+  <span class="tipwrap"><button id="discard" disabled>Discard changes</button></span>
+  <span class="tipwrap"><button id="save" disabled>Save draft</button></span>
   <span class="sendgroup">
-    <span class="tipwrap"><button id="sendback">Send back to Claude</button></span>
-    <span class="tipwrap"><button id="sendmore" aria-label="Send back with general feedback"
+    <span class="tipwrap"><button id="sendback" disabled>Send back to Claude</button></span>
+    <span class="tipwrap"><button id="sendmore" disabled aria-label="Send back with general feedback"
       aria-haspopup="dialog" aria-expanded="false" aria-controls="fb">▾</button></span>
     <div class="fb-pop" id="fb" role="dialog" aria-labelledby="fb-title" hidden>
       <h2 id="fb-title">Feedback for Claude</h2>
@@ -392,7 +392,7 @@
       </div>
     </div>
   </span>
-  <span class="tipwrap"><button class="primary" id="finalize">Finalize</button></span>
+  <span class="tipwrap"><button class="primary" id="finalize" disabled>Finalize</button></span>
 </div></div>
 <div class="fb-pop confirm-pop" id="cp" role="alertdialog" aria-labelledby="cp-title" aria-describedby="cp-text" hidden>
   <h2 id="cp-title"></h2>
@@ -1060,7 +1060,12 @@ async function moveRow(r, date, { quiet = false } = {}) {
                                       { duration: MOTION.appear, easing: MOTION.fadeEase });
   } else {
     await foldOut(lastInDay ? old.closest("details.day") : old);  // an emptied day folds away too
-    if (target?.open && !lastInDay) {
+    // While it folded, the row may have been removed or moved again (that move takes over),
+    // or another edit rebuilt the page, which already put it in its new day.
+    if (!state.rows.includes(r) || r.date !== date) return;
+    if (!old.isConnected) {
+      // Nothing to insert: the rebuild placed it.
+    } else if (target?.isConnected && target.open && !lastInDay) {
       old.remove();
       settleIn(insertRow(r));
     } else {

@@ -103,6 +103,11 @@ class Profile(unittest.TestCase):
                 self.assertTrue(any(text in x for x in worklog.profile_problems(data)),
                                 worklog.profile_problems(data))
 
+    def test_a_weekday_does_not_stand_in_for_the_day(self):
+        p = copy.deepcopy(PROFILE)
+        p["columns"][0]["format"] = "%Y-%m-%A"  # 2026-12-08 and 2026-12-15 would both read 2026-12-Tuesday
+        self.assertTrue(any("day, month and year" in x for x in worklog.profile_problems(p)))
+
     def test_mapped_fields(self):
         p = {"columns": [{"header": "Who", "value": "E42"}, {"header": "Day", "field": "date"}]}
         self.assertEqual(worklog.mapped(p), {"date"})

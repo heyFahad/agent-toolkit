@@ -1,4 +1,5 @@
 """What must hold when files are damaged, drafts are waiting, or a write fails halfway."""
+import argparse
 import contextlib
 import io
 import json
@@ -87,6 +88,7 @@ class DamagedLedger(Folder):
         "semicolons": ((HEADER + LINE).replace(",", ";"), "header"),
         "no header": (LINE, "header"),
         "a missing cell": (HEADER + LINE + "2026-12-16,01:00\r\n", "line 3"),
+        "an emptied description": (HEADER + LINE.replace(",Work,", ", ,"), "line 2"),
     }
 
     def test_check_and_compute_name_the_line(self):
@@ -179,11 +181,22 @@ class FailuresAroundAnExport(Folder):
             with self.subTest(before):
                 if before:
                     self.ledger.write_bytes(before)
-                with mock.patch.object(worklog.os, "replace", side_effect=OSError("disk full")), \
+                with mock.patch.object(worklog.os, "replace", side_effect=on_csv(OSError("disk full"))), \
                         self.assertRaises(OSError):
                     self.export()
                 self.assertEqual(os.listdir(self.root / "out"), [])
                 self.assertEqual(self.ledger.read_bytes() if self.ledger.exists() else None, before)
+
+
+def on_csv(error):
+    """os.replace that fails only for the CSV, not for the JSON files written along the way."""
+    real = os.replace
+
+    def replace(src, dst):
+        if str(dst).endswith(".csv"):
+            raise error
+        return real(src, dst)
+    return replace
 
 
 class Interruptions(Folder):
@@ -196,7 +209,8 @@ class Interruptions(Folder):
 
         def replace_then_stop(*args):
             real(*args)
-            raise SystemExit
+            if str(args[1]).endswith(".csv"):
+                raise SystemExit
 
         with mock.patch.object(worklog.os, "replace", side_effect=replace_then_stop), \
                 self.assertRaises(SystemExit):
@@ -280,6 +294,8 @@ class KilledExports(Folder):
             "import worklog\n"
             "real = os.replace\n"
             "def replace(*a):\n"
+            "    if not str(a[1]).endswith('.csv'):\n"
+            "        return real(*a)  # the export's own note, written before anything else\n"
             f"    {where}\n"
             "worklog.os.replace = replace\n"
             f"root = Path({str(self.root)!r})\n"
@@ -301,6 +317,18 @@ class KilledExports(Folder):
                 self.assertEqual(self.ledger.read_bytes() if self.ledger.exists() else None, before)
                 self.assertEqual(sorted(os.listdir(self.root / "out")), ["draft.json", "tasks.json"])
 
+    def test_compute_waits_for_an_export_that_started_after_the_program(self):
+        # main() found nothing to recover; the export began before compute read the record.
+        tasks = self.write("out/tasks.json", [{"date": "2026-12-15", "description": "Work", "team": B,
+                                               "tag": "Coding", "ranges": ["2:00-3:00"]}])
+        self.ledger.write_bytes(self.OLD)
+        self.killed("os._exit(9)")
+        args = argparse.Namespace(root=self.root, tasks=str(tasks), output=str(self.draft), force=False)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            worklog.cmd_compute(args)
+        self.assertEqual(len(json.loads(self.draft.read_text())["rows"]), 1)
+        self.assertEqual(self.ledger.read_bytes(), self.OLD)
+
     def test_an_export_killed_after_its_csv_exists_is_kept(self):
         self.ledger.write_bytes(self.OLD)
         self.killed("real(*a); os._exit(9)")
@@ -318,6 +346,17 @@ class KilledExports(Folder):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.call("/api/finalize", {"rows": [row()]})[0], 200)
         self.assertEqual(len(worklog.load_ledger(self.ledger)), 2)
+
+
+class InterruptedWrites(Folder):
+    def test_a_failed_save_keeps_the_last_good_file(self):
+        path = self.root / "rules.json"
+        worklog.write_json(path, [{"match": "standup"}])
+        before = path.read_bytes()
+        with self.assertRaises(UnicodeEncodeError):  # fails partway through writing, as a full disk would
+            worklog.write_json(path, [{"match": "\ud800"}])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(sorted(os.listdir(self.root)), ["out", "profile.json", "rules.json", "teams.json"])
 
 
 class SavedDrafts(Folder):
