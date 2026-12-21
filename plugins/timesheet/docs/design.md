@@ -71,6 +71,16 @@ for work that has no recorded time.
   moved the script. `lsof` and `ps` confirm the process first, so a reused process ID is never
   stopped by mistake.
 
+## Pull requests and tickets
+
+Notes often say only "reviewed PRs" with links. The skill reads each link (a pull request with
+`gh`, a ticket with whatever tracker tool the session has) and names the change in the description.
+
+`reviews` finds reviews the notes left out. It searches with `gh` rather than GitHub's contribution
+history, because organizations can hide the details of private contributions there. Each review's
+submit time places it on a day; it can't tell how long the review took, so its rows arrive with
+blank hours, like Claude Code sessions the notes don't mention.
+
 ## Calendar
 
 Creating an event emails its guests, so the skill asks which ones to create on every run. The hook in

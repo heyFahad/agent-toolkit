@@ -1267,6 +1267,79 @@ def cmd_review(args):
     return 0 if server.result[0] in ("EXPORTED", "REVISE") else 1
 
 
+# ---------- pull request reviews ----------
+
+REVIEWS_QUERY = """
+query($q: String!, $login: String!, $after: String) {
+  search(query: $q, type: ISSUE, first: 50, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { number title url author { login } repository { nameWithOwner }
+      reviews(first: 100, author: $login) { nodes { submittedAt state } } } }
+  }
+}"""
+
+
+def _gh(args):
+    """Run the GitHub CLI and return what it printed, read as JSON."""
+    import subprocess
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        raise DataError("the GitHub CLI (gh) isn't installed: skip pull request reviews")
+    except subprocess.TimeoutExpired:
+        raise DataError("GitHub didn't answer within a minute: try again, or skip pull request reviews")
+    if r.returncode:
+        said = (r.stderr or r.stdout).strip().splitlines()
+        raise DataError(f"gh failed: {said[-1] if said else f'exit code {r.returncode}'} "
+                        "(`gh auth login` signs in)")
+    try:
+        return json.loads(r.stdout)
+    except json.JSONDecodeError:
+        raise DataError("gh answered with something that isn't JSON")
+
+
+def pr_reviews(start, end, gh=_gh):
+    """Other people's pull requests the user reviewed from START to END, by local day.
+
+    One item per day and pull request, with the local times of each review submitted that day.
+    Reviews of the user's own pull requests (replies to comments, say) are left out.
+    """
+    from datetime import datetime, timezone
+    first, last = Date.fromisoformat(start), Date.fromisoformat(end)
+    begin = datetime(first.year, first.month, first.day).astimezone()
+    stop = datetime.combine(last + timedelta(1), datetime.min.time()).astimezone()
+    login = gh(["api", "user"])["login"]
+    # A review in the range means the pull request was updated then or later.
+    query = f"is:pr reviewed-by:{login} -author:{login} updated:>={begin.astimezone(timezone.utc).date()}"
+    found, after = {}, None
+    while True:
+        args = ["api", "graphql", "-f", f"query={REVIEWS_QUERY}", "-f", f"q={query}", "-f", f"login={login}"]
+        if after:
+            args += ["-f", f"after={after}"]
+        page = gh(args)["data"]["search"]
+        for p in page["nodes"]:
+            for review in (p or {}).get("reviews", {}).get("nodes", []):
+                if not review.get("submittedAt"):
+                    continue  # still pending
+                at = _local(review["submittedAt"])
+                if not begin <= at < stop:
+                    continue
+                day = at.date().isoformat()
+                item = found.setdefault((day, p["url"]), {
+                    "date": day, "at": [], "pr": f"{p['repository']['nameWithOwner']}#{p['number']}",
+                    "title": p["title"], "url": p["url"], "author": (p.get("author") or {}).get("login"),
+                    "states": []})
+                item["at"].append(at.strftime("%H:%M"))
+                item["states"].append(review["state"])
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        after = page["pageInfo"]["endCursor"]
+    for item in found.values():
+        pairs = sorted(zip(item["at"], item["states"]))
+        item["at"], item["states"] = [a for a, _ in pairs], [s for _, s in pairs]
+    return sorted(found.values(), key=lambda x: (x["date"], x["at"][0]))
+
+
 # ---------- CLI ----------
 
 def _print_rows(rows):
@@ -1341,6 +1414,13 @@ def cmd_check(args):
     return 1 if problems else 0
 
 
+def cmd_reviews(args):
+    for day in (args.start, args.end):
+        if not _iso_date(day):
+            raise DataError(f"'{day}' isn't a date: use YYYY-MM-DD")
+    print(json.dumps(pr_reviews(args.start, args.end), indent=2, ensure_ascii=False))
+
+
 def cmd_sessions(args):
     print(json.dumps(sessions(args.start, args.end, args.projects, args.exclude,
                               args.max_prompts), indent=2))
@@ -1377,6 +1457,10 @@ def main(argv=None):
                    help="skip sessions whose folder contains this text (repeatable)")
     s.add_argument("--max-prompts", type=int, default=15)
     s.set_defaults(func=cmd_sessions)
+    v = sub.add_parser("reviews", help="list other people's pull requests you reviewed between two dates")
+    v.add_argument("start")
+    v.add_argument("end")
+    v.set_defaults(func=cmd_reviews)
     r = sub.add_parser("review", help="open the review page for a draft")
     r.add_argument("draft", nargs="?", help="default: out/draft.json in your data folder")
     r.add_argument("--port", type=int, default=REVIEW_PORT,
