@@ -365,6 +365,15 @@ class InterruptedWrites(Folder):
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(sorted(os.listdir(self.root)), ["out", "profile.json", "rules.json", "teams.json"])
 
+    def test_a_rewritten_file_keeps_its_permissions(self):
+        path = self.root / "rules.json"
+        path.write_text("[]")
+        for mode in (0o644, 0o600):
+            with self.subTest(oct(mode)):
+                path.chmod(mode)
+                worklog.write_json(path, [])
+                self.assertEqual(path.stat().st_mode & 0o777, mode)
+
     def test_two_writers_of_one_file_do_not_share_a_temporary_file(self):
         path = self.root / "rules.json"
         (self.root / ".rules.json.tmp").mkdir()  # stands in for another review's write in progress

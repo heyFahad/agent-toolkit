@@ -59,6 +59,13 @@ def replace_whole(path, write):
     try:
         with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
             write(f)
+        try:  # mkstemp makes it private: keep the old file's mode, or the usual one for a new file
+            mode = path.stat().st_mode & 0o777
+        except FileNotFoundError:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.chmod(temp, mode)
         os.replace(temp, path)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
