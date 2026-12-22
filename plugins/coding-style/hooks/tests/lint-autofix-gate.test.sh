@@ -67,6 +67,19 @@ output=$(PATH="$scratch/bin:$PATH" CODING_STYLE_INSTALL_SECONDS=2 run_hook "$rep
 [[ "$output" = *'could not install'*'2 seconds'* ]] || fail 'stalled install not reported' "$output"
 [ "$SECONDS" -lt 30 ] || fail "a stalled install held up the edit for $SECONDS seconds"
 
+# A hook that is stopped mid-install takes the install with it.
+rm "$cache/install-failed"
+printf '#!/bin/bash\necho $$ > "%s"\nexec sleep 300\n' "$scratch/pnpm.pid" > "$scratch/bin/pnpm"
+set -m
+PATH="$scratch/bin:$PATH" run_hook "$repo/src/offline.js" > /dev/null 2>&1 &
+group=$!
+set +m
+for _ in $(seq 50); do [ -s "$scratch/pnpm.pid" ] && break; sleep 0.2; done
+kill -TERM -- "-$group"
+wait "$group" 2>/dev/null || true
+for _ in $(seq 25); do kill -0 "$(cat "$scratch/pnpm.pid")" 2>/dev/null || break; sleep 0.2; done
+! kill -0 "$(cat "$scratch/pnpm.pid")" 2>/dev/null || fail 'the install outlived the hook'
+
 printf '#!/bin/bash\nexit 1\n' > "$scratch/bin/node"
 chmod +x "$scratch/bin/node"
 output=$(PATH="$scratch/bin:$PATH" run_hook "$repo/src/offline.js")
@@ -142,11 +155,29 @@ cat > src/unsafe.ts <<'TS'
 import { Color } from './color';
 export const NEXT_PUBLIC_URL = process.env.NEXT_PUBLIC_URL;
 export const VITE_KEY = import.meta.env.VITE_KEY;
+export const cast = (process.env as any).cast;
 export const Red = Color.Red;
 // eslint-disable-next-line @typescript-eslint/prefer-destructuring
 export const kept = Red.kept;
 // eslint-disable-next-line radix -- a reason
 export const ten = parseInt('1', 10);
+// eslint-disable-next-line radix
+export const split = parseInt(
+  '1',
+  10,
+);
+export function read() {
+  const env = import.meta.env;
+
+  return env;
+}
+
+export function readNode() {
+  const env = process.env;
+
+  return env;
+}
+
 /* eslint-disable prefer-destructuring */
 export const off = Red.off;
 /* eslint-enable prefer-destructuring */
@@ -160,6 +191,14 @@ import express from 'express';
 export default [tracer, express];
 TS
 expect_untouched "$repo/src/ordered.ts"
+
+cat > src/ordered-config.ts <<'TS'
+/* eslint no-debugger: "error", import/order: "off" */
+import tracer from './tracer';
+import express from 'express';
+export default [tracer, express];
+TS
+expect_untouched "$repo/src/ordered-config.ts"
 
 cat > src/ordered.js <<'JS'
 const tracer = require('./tracer').init();
@@ -208,6 +247,13 @@ echo '{"compilerOptions": {"baseUrl": "."}}' > tsconfig.json
 output=$(run_hook "$repo/src/promise.tsx")
 [[ "$output" = *'no-misused-promises'*'tsconfig'* ]] || fail 'skipped promise rule not reported' "$output"
 expect_quiet "$repo/src/promise.tsx"
+# Each project gets its own notice, also when the tsconfig is next to the file.
+for app in one two; do
+  mkdir "$app"
+  cp tsconfig.json src/promise.tsx "$app"
+  output=$(run_hook "$repo/$app/promise.tsx")
+  [[ "$output" = *"$repo/$app/tsconfig.json"* ]] || fail "skipped promise rule not reported in $app" "$output"
+done
 echo '{"compilerOptions": {"strict": true}}' > tsconfig.json
 output=$(run_hook "$repo/src/promise.tsx")
 [ "$(grep -c 'no-misused-promises' <<<"$output")" = 1 ] && [[ "$output" = *'promise.tsx:3:5'* ]] ||
@@ -219,8 +265,10 @@ echo "$unstyled" | tee dist/built.js node_modules/dep/index.js src/notes.md > /d
 expect_untouched "$repo/dist/built.js"
 expect_untouched "$repo/node_modules/dep/index.js"
 expect_untouched "$repo/src/notes.md"
-echo "$unstyled" > src/lib.min.js
-expect_untouched "$repo/src/lib.min.js"
+for file in src/lib.min.js src/lib-min.js src/lib.min.ts; do
+  echo "$unstyled" > "$file"
+  expect_untouched "$repo/$file"
+done
 expect_quiet "$repo/src/missing.js"
 
 mkdir -p "$XDG_CONFIG_HOME/agent-toolkit"

@@ -65,14 +65,26 @@ function isShadowed(scope, name) {
   return false;
 }
 
-// Bundlers replace the exact text process.env.NAME and import.meta.env.NAME,
+// Bundlers replace the exact text process.env.NAME, import.meta.env and the like,
 // and TypeScript rejects destructuring a const enum. An enum can't be told from
 // the outside, so skip anything named like one.
-function isUnsafeSource(node, sourceCode) {
-  return (
-    /^(process|import\.meta)\.env$/.test(sourceCode.getText(node)) ||
-    (node.type === 'Identifier' && /^[A-Z]/.test(node.name))
-  );
+function isUnsafeSource(node) {
+  switch (node.type) {
+    case 'MetaProperty':
+      return true;
+    case 'Identifier':
+      return node.name === 'process' || /^[A-Z]/.test(node.name);
+    case 'MemberExpression':
+      return node.property.name === 'env' && isUnsafeSource(node.object);
+    case 'ParenthesizedExpression':
+    case 'TSAsExpression':
+    case 'TSNonNullExpression':
+    case 'TSSatisfiesExpression':
+    case 'TSTypeAssertion':
+      return isUnsafeSource(node.expression);
+    default:
+      return false;
+  }
 }
 
 const preferDestructuring = {
@@ -90,7 +102,7 @@ const preferDestructuring = {
         const isUnsafe =
           // The fix would delete the annotation.
           node.id.typeAnnotation ||
-          (node.init?.type === 'MemberExpression' && isUnsafeSource(node.init.object, sourceCode));
+          (node.init?.type === 'MemberExpression' && isUnsafeSource(node.init.object));
 
         if (!isUnsafe && !isDisabled(directives, node.loc.start.line)) {
           listeners.VariableDeclarator(node);
@@ -125,11 +137,13 @@ const order = {
   create(context) {
     const { sourceCode } = context;
     // Any import can move past a marked one, so one comment covers the file.
-    const isMarked = parseDirectives(sourceCode, ['import/order', 'import-x/order']).some(
-      ({ kind }) => {
+    const isMarked =
+      parseDirectives(sourceCode, ['import/order', 'import-x/order']).some(({ kind }) => {
         return kind !== 'enable';
-      },
-    );
+      }) ||
+      sourceCode.getAllComments().some(({ value }) => {
+        return /^\s*eslint\s.*\bimport(-x)?\/order["']?\s*:\s*\[?\s*["']?(off|0)\b/s.test(value);
+      });
     const runsCode = sourceCode.ast.body.some((statement) => {
       return (
         statement.type === 'VariableDeclaration' &&
@@ -165,6 +179,7 @@ const redundantRadix = {
           isParseInt &&
           args[1]?.value === 10 &&
           !isShadowed(sourceCode.getScope(node), root.name) &&
+          !isDisabled(directives, node.loc.start.line) &&
           !isDisabled(directives, args[1].loc.start.line)
         ) {
           context.report({

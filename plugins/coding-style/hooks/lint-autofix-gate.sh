@@ -53,7 +53,7 @@ check_node() {
 # named after the linter files' content, so a plugin update that changes them
 # gets a fresh install.
 install_linter() {
-  local staging output pid seconds=0 failed="$CACHE_DIR/install-failed"
+  local staging output pid status seconds=0 failed="$CACHE_DIR/install-failed"
   LINTER="$CACHE_DIR/$(cat "$LINTER_SOURCE"/* | git hash-object --stdin)"
   [ ! -d "$LINTER" ] || return 0
 
@@ -72,9 +72,12 @@ install_linter() {
   # of its own, so its children stop with it.
   set -m
   (cd "$staging" && exec pnpm install --frozen-lockfile --ignore-scripts --ignore-workspace \
-    --reporter=append-only --config.fetch-retries=1 --config.fetch-timeout=20000) >"$staging/install.log" 2>&1 &
+    --reporter=append-only --config.fetch-retries=1 --config.fetch-timeout=20000) </dev/null >"$staging/install.log" 2>&1 &
   pid=$!
   set +m
+  # That also shields it when the hook is stopped, so pass the signal on.
+  # shellcheck disable=SC2064
+  trap "kill -- -$pid 2>/dev/null; rm -rf '$staging'; exit 1" TERM INT HUP
   while kill -0 "$pid" 2>/dev/null && [ "$seconds" -lt "$INSTALL_SECONDS" ]; do
     sleep 1
     seconds=$((seconds + 1))
@@ -83,7 +86,11 @@ install_linter() {
     echo "Stopped after $INSTALL_SECONDS seconds." >>"$staging/install.log"
   fi
 
-  if ! wait "$pid" 2>/dev/null; then
+  wait "$pid" 2>/dev/null
+  status=$?
+  trap - TERM INT HUP
+
+  if [ "$status" -ne 0 ]; then
     output=$(tail -n 15 "$staging/install.log")
     rm -rf "$staging"
     touch "$failed"
@@ -91,12 +98,10 @@ install_linter() {
     return 1
   fi
 
-  # Another edit may have finished installing in the meantime.
-  if [ -d "$LINTER" ]; then
+  # Another edit may finish installing at the same moment. Unlike mv, which would
+  # move this copy inside the other one, a plain rename then fails.
+  node -e 'require("fs").renameSync(...process.argv.slice(1))' "$staging" "$LINTER" 2>/dev/null ||
     rm -rf "$staging"
-  else
-    mv "$staging" "$LINTER"
-  fi
   rm -f "$failed"
 }
 
@@ -106,7 +111,7 @@ oxlint() {
 }
 
 lint_file() {
-  local dir name before output status promises
+  local dir name before output status promises tsconfig
   case "$1" in
     *.js|*.jsx|*.ts|*.tsx) ;;
     *) return ;;
@@ -115,8 +120,8 @@ lint_file() {
   dir=$(cd "$(dirname "$1")" && pwd -P)
   name=$(basename "$1")
 
-  # Leave dependencies and build output alone. Oxlint refuses minified files.
-  case "$dir/$name" in */node_modules/* | *.min.js) return ;; esac
+  # Leave dependencies and build output alone.
+  case "$dir/" in */node_modules/*) return ;; esac
   ! git -C "$dir" check-ignore -q "$name" 2>/dev/null || return
 
   if ! output=$(enabled_for "$dir" 2>&1); then
@@ -132,16 +137,21 @@ lint_file() {
     status=$?
     [ "$(cksum <"$dir/$name")" != "$before" ] || break
   done
-  # Warnings alone aren't worth a report.
-  [ "$status" -ne 0 ] || output=''
+  # Warnings alone aren't worth a report, and neither is a minified file, which
+  # Oxlint refuses to lint.
+  if [ "$status" -eq 0 ] || [[ "$output" = 'No files found to lint'* ]]; then
+    output=''
+  fi
 
   if [[ "$name" = *.tsx ]]; then
     # A tsconfig with options TypeScript 7 dropped stops this rule. That's the
     # project's choice, so mention it once a day and leave out the details.
     promises=$(cd "$dir" && oxlint -c "$LINTER/oxlintrc.types.json" --type-aware "$name")
     if [[ "$promises" = *'(tsconfig-error)'* ]]; then
-      said_recently "tsconfig-$(git hash-object --stdin <<<"${promises%%:*}")" 1440 ||
-        output="${output:+$output$'\n'}Could not check no-misused-promises: TypeScript 7 rejects ${promises%%:*}."
+      tsconfig=${promises%%:*}
+      [[ "$tsconfig" = /* ]] || tsconfig="$dir/$tsconfig"
+      said_recently "tsconfig-$(git hash-object --stdin <<<"$tsconfig")" 1440 ||
+        output="${output:+$output$'\n'}Could not check no-misused-promises: TypeScript 7 rejects $tsconfig."
     else
       promises=$(grep -F 'no-misused-promises' <<<"$promises")
       [ -z "$promises" ] || output="${output:+$output$'\n'}$promises"

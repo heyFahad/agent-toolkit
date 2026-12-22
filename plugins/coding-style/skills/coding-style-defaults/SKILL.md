@@ -15,9 +15,9 @@ The hook uses its own pinned Oxlint, never the repo's linter or lint config, so 
 
 - Always brace conditionals/loops, blank line after.
 - Arrow functions: explicit block body + explicit `return` (exception: `jest.mock(...)` factory callbacks, approximated by leaving arrow functions alone in test files).
-- Import ordering and grouping. Skipped in a file that marks an import's position with a disable comment for `import/order`, or that calls something on a `require` line (`require('./tracer').init()`).
+- Import ordering and grouping. Skipped in a file that marks an import's position with a disable comment for `import/order` or turns that rule off, or that calls something on a `require` line (`require('./tracer').init()`).
 - No leading/trailing-underscore identifiers except `_id`.
-- Prefer object destructuring for a single property, unless the variable has a type annotation or the object is `process.env`, `import.meta.env` or starts with a capital (it could be an enum).
+- Prefer object destructuring for a single property, unless the variable has a type annotation or the object is `process`, `import.meta` or their `env`, or starts with a capital (it could be an enum).
 - `parseInt` radix only when it isn't 10. A redundant radix is reported, not fixed: if the text can start with `0x`, keep it with a disable comment for `radix`.
 - `.tsx` only: no misused promises, except async functions passed as JSX event handlers. It can't run when TypeScript 7 rejects the tsconfig (`baseUrl`, for example); the hook says so once a day.
 
