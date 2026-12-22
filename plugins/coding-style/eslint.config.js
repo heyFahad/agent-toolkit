@@ -35,6 +35,9 @@ const config = [
   },
   {
     files: JS_TS_FILES,
+    // ESLint's own parser rejects JSX unless told otherwise. The TypeScript
+    // parser goes by the file extension instead.
+    languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
     rules: {
       // Always brace conditionals and loops, even single-statement bodies,
       // followed by a blank line before the next statement.

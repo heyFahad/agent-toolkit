@@ -133,6 +133,21 @@ expect_styled "$scratch/legacy/src/plain.ts"
 expect_styled "$scratch/legacy/src/component.tsx"
 echo 'ESLint style rules applied with older ESLint and typescript-eslint versions'
 
+for file in "$scratch/umbrella/src/view.js" "$scratch/umbrella/src/view.jsx"; do
+  cat > "$file" <<'JSX'
+export const Title = (props) => <h1>{props.text}</h1>;
+export function sign(value) {
+  if (value < 0) return -1;
+  return 1;
+}
+JSX
+  output=$(run_hook "$file")
+  [ -z "$output" ] || fail "unexpected issues in $file" "$output"
+  grep -q 'if (value < 0) {' "$file" || fail "no braces added in $file"
+  grep -q 'return <h1>' "$file" || fail "no arrow function block body in $file"
+done
+echo 'ESLint style rules applied to .js and .jsx files that contain JSX'
+
 file="$scratch/umbrella/src/broken.tsx"
 echo 'const broken: = 1;' > "$file"
 output=$(run_hook "$file")
