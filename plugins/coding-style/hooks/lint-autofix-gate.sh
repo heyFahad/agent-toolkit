@@ -2,7 +2,8 @@
 # Fix the style of JS/TS files edited by Claude Code or Codex, and tell the
 # agent about the issues that are left. The linter is the plugin's own: a pinned
 # Oxlint, installed once into a cache folder, so the result doesn't depend on
-# what the edited repo has installed or how it configures it.
+# what the edited repo has installed or how it configures it. Oxfmt comes along
+# to format files in projects that have no formatter.
 #
 # Turn it off for a repo in
 # ${XDG_CONFIG_HOME:-$HOME/.config}/agent-toolkit/coding-style.local.json:
@@ -110,8 +111,63 @@ oxlint() {
     "$LINTER/node_modules/.bin/oxlint" --disable-nested-config --no-ignore --format=unix "$@" 2>&1
 }
 
+# find_format_config DIR: sets FORMAT_CONFIG to the config to format DIR's files
+# with, or to nothing if the project has its own formatter. Looks from DIR up to
+# the repo's root.
+find_format_config() {
+  local dir=$1 root file
+  root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || root=/
+  FORMAT_CONFIG=''
+  local config="$LINTER/oxfmtrc.json"
+
+  while :; do
+    for file in "$dir"/.prettierrc* "$dir"/prettier.config.* "$dir"/.oxfmtrc.* "$dir"/oxfmt.config.* \
+      "$dir"/biome.json* "$dir"/.biome.json* "$dir"/dprint.json* "$dir"/.dprint.json*; do
+      [ ! -e "$file" ] || return 0
+    done
+    if [ -f "$dir/package.json" ] && jq -e '.prettier != null or
+      ((.dependencies // {}) + (.devDependencies // {}) |
+        has("prettier") or has("oxfmt") or has("@biomejs/biome") or has("dprint"))' \
+      "$dir/package.json" >/dev/null 2>&1; then
+      return 0
+    fi
+    if grep -qiE '^[[:space:]]*(indent_size|tab_width)[[:space:]]*=' "$dir/.editorconfig" 2>/dev/null; then
+      config="$LINTER/oxfmtrc.editorconfig.json"
+    fi
+    [ "$dir" != "$root" ] && [ "$dir" != / ] || break
+    dir=$(dirname "$dir")
+  done
+  FORMAT_CONFIG=$config
+}
+
+# formatted DIR NAME: formats stdin as the file NAME in DIR.
+formatted() {
+  (cd "$1" && "$LINTER/node_modules/.bin/oxfmt" -c "$FORMAT_CONFIG" --stdin-filepath "$2" 2>/dev/null)
+}
+
+# should_format DIR NAME: whether to format the file. Oxfmt rewrites whole files,
+# so one that was committed in another format is left alone: the edit would get
+# lost among the changed lines.
+should_format() {
+  local committed
+  find_format_config "$1"
+  [ -n "$FORMAT_CONFIG" ] || return 1
+  git -C "$1" cat-file -e "HEAD:./$2" 2>/dev/null || return 0
+  committed=$(git -C "$1" show "HEAD:./$2" | cksum)
+  [ "$(git -C "$1" show "HEAD:./$2" | formatted "$1" "$2" | cksum)" = "$committed" ]
+}
+
+# format_file DIR NAME: formats the file, unless it has a syntax error.
+format_file() {
+  local result
+  # The dot keeps trailing newlines.
+  result=$(formatted "$1" "$2" <"$1/$2" && echo .) || return
+  result=${result%.}
+  [ -z "$result" ] || printf '%s' "$result" >"$1/$2"
+}
+
 lint_file() {
-  local dir name before output status promises tsconfig
+  local dir name before output status promises tsconfig format=false
   case "$1" in
     *.js|*.jsx|*.ts|*.tsx) ;;
     *) return ;;
@@ -130,11 +186,18 @@ lint_file() {
   fi
   check_node && install_linter || return
 
-  # One fix can make room for another, so repeat until the file settles.
-  for _ in 1 2 3 4 5; do
+  ! should_format "$dir" "$name" || format=true
+
+  # One fix can make room for another, so repeat until the file settles. Format
+  # before the last run, which reports line numbers.
+  for _ in 1 2 3 4 5 6; do
     before=$(cksum <"$dir/$name")
     output=$(cd "$dir" && oxlint -c "$LINTER/oxlintrc.json" --fix "$name")
     status=$?
+    if [ "$format" = true ] && [ "$(cksum <"$dir/$name")" = "$before" ]; then
+      format=false
+      format_file "$dir" "$name"
+    fi
     [ "$(cksum <"$dir/$name")" != "$before" ] || break
   done
   # Warnings alone aren't worth a report, and neither is a minified file, which

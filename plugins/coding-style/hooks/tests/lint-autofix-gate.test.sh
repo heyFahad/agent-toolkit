@@ -47,6 +47,8 @@ cd "$repo"
 git init -q
 git remote add origin git@github.com:Acme/Web.git
 echo dist > .gitignore
+# Prettier is this repo's own formatter, so these cases show the lint fixes alone.
+echo '{}' > .prettierrc
 
 # --- A failed install is reported once, then retried later ---------------
 mkdir "$scratch/bin"
@@ -299,6 +301,89 @@ echo "$unstyled" > src/linked.js
 expect_quiet "$scratch/link/src/linked.js"
 expect_line src/linked.js "$styled"
 echo 'The repo linter config and symlinked paths make no difference'
+
+# --- Formatting, in repos without a formatter ----------------------------
+new_repo() {
+  git init -q "$1"
+  cd "$1"
+  mkdir src
+}
+
+commit_all() {
+  git add .
+  git -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false \
+    -c core.hooksPath=/dev/null commit -q -m test
+}
+
+expect_content() {
+  [ "$(cat "$1")" = "$2" ] || fail "unexpected content in $1" "$(cat "$1")"
+}
+
+messy='export const pick = (o) => o.a+"b"'
+formatted="export const pick = (o) => {
+    return o.a + 'b';
+};"
+
+new_repo "$scratch/plain"
+echo "$formatted" > src/tidy.js
+printf 'export const   spaced = 1;\n' > src/old.js
+commit_all
+echo "$messy" > src/added.ts
+expect_quiet "$PWD/src/added.ts"
+expect_content src/added.ts "$formatted"
+expect_untouched "$PWD/src/added.ts"
+
+# A committed file that was already formatted stays formatted.
+echo "${messy/pick/other}" >> src/tidy.js
+expect_quiet "$PWD/src/tidy.js"
+expect_line src/tidy.js "    return o.a + 'b';"
+! grep -q '+"b"' src/tidy.js || fail 'formatted file not kept formatted' "$(cat src/tidy.js)"
+
+# One that wasn't only gets the lint fixes, not a rewrite of every line.
+echo "$unstyled" >> src/old.js
+expect_quiet "$PWD/src/old.js"
+expect_content src/old.js "export const   spaced = 1;
+export const inc = (x) => {return x + 1};"
+
+# Reported lines are the lines after formatting.
+echo "$messy; export const _secret = 1" > src/lines.js
+output=$(run_hook "$PWD/src/lines.js")
+line=$(grep -n _secret src/lines.js | cut -d: -f1)
+[ "$line" -gt 1 ] && [[ "$output" = *"lines.js:$line:"* ]] || fail 'wrong line reported' "$output"
+
+echo 'const   broken: = 1;' > src/broken.ts
+output=$(run_hook "$PWD/src/broken.ts")
+[[ "$output" = *'Unexpected token'* ]] || fail 'syntax error not reported' "$output"
+expect_content src/broken.ts 'const   broken: = 1;'
+
+# The project's indentation wins over ours.
+printf 'root = true\n[*]\nindent_size = 2\n' > .editorconfig
+echo "$messy" > src/indent.js
+expect_quiet "$PWD/src/indent.js"
+expect_line src/indent.js "  return o.a + 'b';"
+! grep -q '^    ' src/indent.js || fail '.editorconfig ignored' "$(cat src/indent.js)"
+rm .editorconfig
+echo 'New and already formatted files are formatted'
+
+# --- Formatting is left to a project's own formatter ---------------------
+for own in .prettierrc.json prettier.config.mjs .oxfmtrc.json biome.json dprint.json; do
+  echo '{}' > "$own"
+  echo "$unstyled" > src/own.js
+  expect_quiet "$PWD/src/own.js"
+  expect_content src/own.js "export const inc = (x) => {return x + 1};"
+  rm "$own"
+done
+for manifest in '{"devDependencies": {"prettier": "3"}}' '{"dependencies": {"@biomejs/biome": "2"}}' '{"prettier": {}}'; do
+  echo "$manifest" > package.json
+  echo "$unstyled" > src/own.js
+  expect_quiet "$PWD/src/own.js"
+  expect_content src/own.js "export const inc = (x) => {return x + 1};"
+done
+echo '{"devDependencies": {"typescript": "6"}}' > package.json
+expect_quiet "$PWD/src/own.js"
+expect_line src/own.js '    return x + 1;'
+echo 'Projects with their own formatter keep it'
+cd "$repo"
 
 # --- Codex patches -------------------------------------------------------
 echo "$unstyled" > 'src/added file.ts'

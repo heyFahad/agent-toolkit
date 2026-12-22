@@ -9,7 +9,7 @@ metadata:
 
 The `lint-autofix-gate` hook fixes most of this on every edited `.js`, `.jsx`, `.ts` and `.tsx` file, and reports what it couldn't fix. So these rules don't depend on being remembered. This skill covers what the linter can't decide on its own.
 
-The hook uses its own pinned Oxlint, never the repo's linter or lint config, so the rules are the same in every repo. It installs Oxlint with pnpm on the first edit, into `${XDG_CACHE_HOME:-~/.cache}/agent-toolkit/coding-style`, which needs Node.js 20.19, 22.13 or later, pnpm and network access once. If that fails, the hook says so and tries again after 10 minutes. It skips `node_modules` and files git ignores.
+The hook uses its own pinned Oxlint, never the repo's linter or lint config, so the rules are the same in every repo. It installs Oxlint and Oxfmt with pnpm on the first edit, into `${XDG_CACHE_HOME:-~/.cache}/agent-toolkit/coding-style`, which needs Node.js 20.19, 22.13 or later, pnpm and network access once. If that fails, the hook says so and tries again after 10 minutes. It skips `node_modules` and files git ignores.
 
 ## What's mechanically enforced (see `linter/oxlintrc.json`)
 
@@ -25,7 +25,9 @@ The hook uses its own pinned Oxlint, never the repo's linter or lint config, so 
 
 **`console.*` usage.** The rule is "prefer avoiding `console.*` in application code where the project already has structured logging, but match an existing repo's own established pattern when one exists" (e.g. a repo whose error middleware already uses `console.error` deliberately shouldn't get a divergent logging call bolted on next to it). Whether a repo "already has structured logging" isn't something a lint rule can determine. Check the surrounding code before adding or flagging a `console.*` call. The config sets `no-console` to `warn` rather than `error` for this reason.
 
-**Formatting.** The hook fixes style, not layout: a fix can leave `{return x + 1}` on one line. Run the repo's own formatter afterwards if it has one.
+**Formatting.** In a project without a formatter, the hook also formats the file with its own pinned Oxfmt (4 spaces, 120 columns, single quotes; an `.editorconfig` indentation wins). Oxfmt rewrites whole files, so the hook only formats new files and ones whose committed version already has this format. Don't reformat the others unless the user asks.
+
+A project has a formatter if there's a config file or a `package.json` entry for Prettier, Oxfmt, Biome or dprint between the file and the repo root. There, a lint fix can leave `{return x + 1}` on one line, so run the project's formatter afterwards.
 
 ## When the config disagrees with a repo's real lint setup
 
