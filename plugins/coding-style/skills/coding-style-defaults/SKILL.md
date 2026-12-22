@@ -25,7 +25,7 @@ The hook uses its own pinned Oxlint, never the repo's linter or lint config, so 
 
 **`console.*` usage.** The rule is "prefer avoiding `console.*` in application code where the project already has structured logging, but match an existing repo's own established pattern when one exists" (e.g. a repo whose error middleware already uses `console.error` deliberately shouldn't get a divergent logging call bolted on next to it). Whether a repo "already has structured logging" isn't something a lint rule can determine. Check the surrounding code before adding or flagging a `console.*` call. The config sets `no-console` to `warn` rather than `error` for this reason.
 
-**Formatting.** In a project without a formatter, the hook also formats the file with its own pinned Oxfmt (4 spaces, 120 columns, single quotes; an `.editorconfig` indentation wins). Oxfmt rewrites whole files, so the hook only formats new files and ones whose committed version already has this format. Don't reformat the others unless the user asks.
+**Formatting.** In a project without a formatter, the hook also formats the file with its own pinned Oxfmt (4 spaces, 120 columns, single quotes; an `.editorconfig` indentation wins). Oxfmt rewrites whole files, so the hook only formats new files and ones that already had this format in the last commit (or before the edit, if there are no commits). The text in templates such as `` html`...` `` stays as written. Don't reformat the others unless the user asks.
 
 A project has a formatter if there's a config file or a `package.json` entry for Prettier, Oxfmt, Biome or dprint between the file and the repo root. There, a lint fix can leave `{return x + 1}` on one line, so run the project's formatter afterwards.
 

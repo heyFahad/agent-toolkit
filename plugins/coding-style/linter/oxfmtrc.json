@@ -2,5 +2,7 @@
   // The format for projects without a formatter. Import order is the linter's.
   "tabWidth": 4,
   "printWidth": 120,
-  "singleQuote": true
+  "singleQuote": true,
+  // The text in html`` or css`` is part of what the code produces.
+  "embeddedLanguageFormatting": "off"
 }

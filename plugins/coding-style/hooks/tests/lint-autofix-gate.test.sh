@@ -15,16 +15,18 @@ fail() {
   exit 1
 }
 
-# run_hook PATH: what the agent is told after an edit to PATH.
+# run_hook PATH [RESPONSE]: what the agent is told after an edit to PATH, with
+# RESPONSE as the tool's own result.
 run_hook() {
-  local output
-  output=$(jq -n --arg path "$1" '{tool_name: "Edit", tool_input: {file_path: $path}}' | bash "$hook")
+  local output response=${2:-null}
+  output=$(jq -n --arg path "$1" --argjson response "$response" \
+    '{tool_name: "Edit", tool_input: {file_path: $path}, tool_response: $response}' | bash "$hook")
   [ -z "$output" ] || jq -er '.hookSpecificOutput | select(.hookEventName == "PostToolUse").additionalContext' <<<"$output"
 }
 
 expect_quiet() {
   local output
-  output=$(run_hook "$1")
+  output=$(run_hook "$@")
   [ -z "$output" ] || fail "unexpected output for $1" "$output"
 }
 
@@ -356,12 +358,71 @@ output=$(run_hook "$PWD/src/broken.ts")
 [[ "$output" = *'Unexpected token'* ]] || fail 'syntax error not reported' "$output"
 expect_content src/broken.ts 'const   broken: = 1;'
 
+# The text in templates is part of what the code produces.
+# shellcheck disable=SC2016 # JavaScript's, not the shell's.
+template='export const page = html`<p>Hi   ${name},</p>
+Thanks`;'
+echo "$template" > src/template.js
+expect_quiet "$PWD/src/template.js"
+expect_content src/template.js "$template"
+
+# A raw NUL byte survives.
+printf "export const nul = 'a\\0b'\n" > src/nul.js
+expect_quiet "$PWD/src/nul.js"
+[ "$(tr -d -c '\0' < src/nul.js | wc -c | tr -d ' ')" = 1 ] || fail 'NUL byte lost'
+expect_line src/nul.js "b';"
+
+# A renamed file is still the old file.
+git mv src/old.js src/renamed.js
+expect_untouched "$PWD/src/renamed.js"
+
+# So is one that a Codex patch moved.
+printf 'export const   spaced = 1;\n' > src/moved.js
+jq -n --arg path "$PWD/src/moved.js" '{tool_name: "apply_patch",
+  tool_input: {command: "*** Update File: src/gone.js\n*** Move to: src/moved.js\n"},
+  tool_response: "Success. Updated the following files:\nM \($path)\n"}' | bash "$hook"
+expect_content src/moved.js 'export const   spaced = 1;'
+
+# Without history, only what the agent wrote itself counts as new.
+for kind in no-commits no-repo; do
+  mkdir -p "$scratch/$kind"
+  [ "$kind" = no-repo ] || git init -q "$scratch/$kind"
+  file="$scratch/$kind/a.js"
+  lint_only='export const   pick = (o) => {return o.a+"b"};'
+  echo 'export const   pick = (o) => o.a+"b";' > "$file"
+  expect_quiet "$file"
+  expect_content "$file" "$lint_only"
+  expect_quiet "$file" '{"originalFile": "const   a = 1;\n"}'
+  expect_content "$file" "$lint_only"
+  expect_quiet "$file" '{"originalFile": "const a = 1;\n"}'
+  expect_content "$file" "$formatted"
+  echo "$messy" > "$file"
+  expect_quiet "$file" '{"type": "create", "originalFile": null}'
+  expect_content "$file" "$formatted"
+  echo "$messy" > "$file"
+  echo "$messy" > "$scratch/$kind/b.js"
+  jq -n --arg dir "$scratch/$kind" '{tool_name: "apply_patch", tool_response:
+    "Success. Updated the following files:\nA \($dir)/a.js\nM \($dir)/b.js\n"}' | bash "$hook"
+  expect_content "$file" "$formatted"
+  expect_content "$scratch/$kind/b.js" 'export const pick = (o) => {return o.a+"b"}'
+done
+
 # The project's indentation wins over ours.
 printf 'root = true\n[*]\nindent_size = 2\n' > .editorconfig
 echo "$messy" > src/indent.js
 expect_quiet "$PWD/src/indent.js"
 expect_line src/indent.js "  return o.a + 'b';"
 ! grep -q '^    ' src/indent.js || fail '.editorconfig ignored' "$(cat src/indent.js)"
+# Unless it's for other files.
+printf 'root = true\n[*.{md,json}]\nindent_size = 2\n[*.py]\nindent_size = 8\n' > .editorconfig
+echo "$messy" > src/indent.js
+expect_quiet "$PWD/src/indent.js"
+expect_content src/indent.js "$formatted"
+printf '[*.{js,ts}]\nindent_size = 3\n' > .editorconfig
+echo "$messy" > src/indent.js
+expect_quiet "$PWD/src/indent.js"
+expect_line src/indent.js "   return o.a + 'b';"
+! grep -q '^    ' src/indent.js || fail '.editorconfig section ignored' "$(cat src/indent.js)"
 rm .editorconfig
 echo 'New and already formatted files are formatted'
 

@@ -111,11 +111,23 @@ oxlint() {
     "$LINTER/node_modules/.bin/oxlint" --disable-nested-config --no-ignore --format=unix "$@" 2>&1
 }
 
-# find_format_config DIR: sets FORMAT_CONFIG to the config to format DIR's files
+# sets_indentation FILE EXTENSION: whether that .editorconfig sets the
+# indentation of files with the extension, in a [*] section or one that names it.
+sets_indentation() {
+  awk -v extension="$2" '
+    /^[[:space:]]*\[/ {
+      applies = $0 ~ /^[[:space:]]*\[\*+\]/ || $0 ~ ("[^a-z0-9]" extension "[^a-z0-9]")
+      next
+    }
+    applies && tolower($0) ~ /^[[:space:]]*(indent_size|tab_width)[[:space:]]*=[[:space:]]*[0-9]/ { found = 1 }
+    END { exit !found }' "$1"
+}
+
+# find_format_config DIR NAME: sets FORMAT_CONFIG to the config to format DIR's files
 # with, or to nothing if the project has its own formatter. Looks from DIR up to
 # the repo's root.
 find_format_config() {
-  local dir=$1 root file
+  local dir=$1 extension=${2##*.} root file editorconfig=''
   root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || root=/
   FORMAT_CONFIG=''
   local config="$LINTER/oxfmtrc.json"
@@ -131,8 +143,10 @@ find_format_config() {
       "$dir/package.json" >/dev/null 2>&1; then
       return 0
     fi
-    if grep -qiE '^[[:space:]]*(indent_size|tab_width)[[:space:]]*=' "$dir/.editorconfig" 2>/dev/null; then
-      config="$LINTER/oxfmtrc.editorconfig.json"
+    # Oxfmt only reads the nearest one.
+    if [ -z "$editorconfig" ] && [ -f "$dir/.editorconfig" ]; then
+      editorconfig="$dir/.editorconfig"
+      ! sets_indentation "$editorconfig" "$extension" || config="$LINTER/oxfmtrc.editorconfig.json"
     fi
     [ "$dir" != "$root" ] && [ "$dir" != / ] || break
     dir=$(dirname "$dir")
@@ -145,27 +159,73 @@ formatted() {
   (cd "$1" && "$LINTER/node_modules/.bin/oxfmt" -c "$FORMAT_CONFIG" --stdin-filepath "$2" 2>/dev/null)
 }
 
-# should_format DIR NAME: whether to format the file. Oxfmt rewrites whole files,
-# so one that was committed in another format is left alone: the edit would get
-# lost among the changed lines.
+# committed_as DIR NAME: the file's path in the last commit, which is the old
+# one after a staged rename.
+committed_as() {
+  local path old new
+  path="$(git -C "$1" rev-parse --show-prefix 2>/dev/null)$2" || return
+  if git -C "$1" cat-file -e "HEAD:$path" 2>/dev/null; then
+    printf '%s' "$path"
+    return
+  fi
+  while IFS= read -r -d '' _ && IFS= read -r -d '' old && IFS= read -r -d '' new; do
+    if [ "$new" = "$path" ]; then
+      printf '%s' "$old"
+      return
+    fi
+  done < <(git -C "$1" diff --cached -M --diff-filter=R --name-status -z HEAD 2>/dev/null)
+  return 1
+}
+
+# already_formatted DIR NAME COMMAND...: whether COMMAND prints the file's
+# content in our format.
+already_formatted() {
+  local dir=$1 name=$2
+  shift 2
+  [ "$("$@" | formatted "$dir" "$name" | cksum)" = "$("$@" | cksum)" ]
+}
+
+# shellcheck disable=SC2329 # already_formatted calls it.
+original_file() {
+  jq -j '.tool_response.originalFile' <<<"$INPUT"
+}
+
+# should_format DIR NAME ORIGIN: whether to format the file. Oxfmt rewrites whole
+# files, so one that existed in another format is left alone: the edit would get
+# lost among the changed lines. ORIGIN is "created" or "moved" if the tool said so.
 should_format() {
   local committed
-  find_format_config "$1"
+  find_format_config "$1" "$2"
   [ -n "$FORMAT_CONFIG" ] || return 1
-  git -C "$1" cat-file -e "HEAD:./$2" 2>/dev/null || return 0
-  committed=$(git -C "$1" show "HEAD:./$2" | cksum)
-  [ "$(git -C "$1" show "HEAD:./$2" | formatted "$1" "$2" | cksum)" = "$committed" ]
+
+  if committed=$(committed_as "$1" "$2"); then
+    already_formatted "$1" "$2" git -C "$1" show "HEAD:$committed"
+  elif [ "$3" = created ]; then
+    return 0
+  elif [ "$3" = moved ]; then
+    return 1
+  elif git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    # Not committed yet, so new.
+    return 0
+  else
+    # Without history, go by what the file held before this edit.
+    jq -e '.tool_response | objects | .originalFile | strings' <<<"$INPUT" >/dev/null &&
+      already_formatted "$1" "$2" original_file
+  fi
 }
 
-# format_file DIR NAME: formats the file, unless it has a syntax error.
+# format_file DIR NAME: formats the file, unless it has a syntax error. Writing
+# into the file keeps its mode, and a variable would drop NUL bytes.
 format_file() {
   local result
-  # The dot keeps trailing newlines.
-  result=$(formatted "$1" "$2" <"$1/$2" && echo .) || return
-  result=${result%.}
-  [ -z "$result" ] || printf '%s' "$result" >"$1/$2"
+  result=$(mktemp) || return
+  if formatted "$1" "$2" <"$1/$2" >"$result" && [ -s "$result" ] && ! cmp -s "$result" "$1/$2"; then
+    cat "$result" >"$1/$2"
+  fi
+  rm -f "$result"
 }
 
+# lint_file PATH ORIGIN
 lint_file() {
   local dir name before output status promises tsconfig format=false
   case "$1" in
@@ -186,7 +246,7 @@ lint_file() {
   fi
   check_node && install_linter || return
 
-  ! should_format "$dir" "$name" || format=true
+  ! should_format "$dir" "$name" "$2" || format=true
 
   # One fix can make room for another, so repeat until the file settles. Format
   # before the last run, which reports line numbers.
@@ -229,15 +289,24 @@ lint_file() {
 if [ "$(jq -r '.tool_name' <<<"$INPUT")" = apply_patch ]; then
   # Codex reports the files the patch actually changed, including move targets.
   issues=$(
-    while IFS= read -r path; do
-      lint_file "$path"
+    while IFS= read -r change; do
+      path=${change:2}
+      origin=''
+      if [[ "$change" = 'A '* ]]; then
+        origin=created
+      elif jq -e --arg name "/${path##*/}" '[.tool_input | .. | strings | split("\n")[] |
+        select(startswith("*** Move to: ")) | "/" + .[13:] | endswith($name)] | any' <<<"$INPUT" >/dev/null; then
+        origin=moved
+      fi
+      lint_file "$path" "$origin"
     done < <(jq -r '.tool_response | strings | split("\n") |
       index("Success. Updated the following files:") as $start |
       select($start != null) | .[$start + 1:][] |
-      select(startswith("A ") or startswith("M ")) | .[2:]' <<<"$INPUT")
+      select(startswith("A ") or startswith("M "))' <<<"$INPUT")
   )
 else
-  issues=$(lint_file "$(jq -r '.tool_input.file_path // ""' <<<"$INPUT")")
+  origin=$(jq -r '.tool_response | objects | if .type == "create" then "created" else "" end' <<<"$INPUT")
+  issues=$(lint_file "$(jq -r '.tool_input.file_path // ""' <<<"$INPUT")" "$origin")
 fi
 
 if [ -n "$issues" ]; then
