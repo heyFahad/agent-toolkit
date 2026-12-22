@@ -1,6 +1,8 @@
 # Contributing to agent-toolkit
 
-Use Python 3 to run the Codex discovery check. The checks use the standalone `claude` and `codex` CLIs.
+Use Python 3 to run the Codex discovery check. The checks use the standalone `claude` and `codex` CLIs, and the `coding-style` hook's test needs Node.js, pnpm and network access.
+
+The `coding-style` hook's linter and formatter are pinned in `plugins/coding-style/linter`. After changing a version in its `package.json`, run `pnpm install --lockfile-only` there and commit `pnpm-lock.yaml`.
 
 ## Test a change locally, before pushing anywhere
 

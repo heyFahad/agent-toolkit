@@ -1,0 +1,8 @@
+{
+  // The same, for projects whose .editorconfig sets the indentation. Oxfmt reads
+  // that file itself, but a tabWidth here would win over it.
+  "printWidth": 120,
+  "singleQuote": true,
+  // The text in html`` or css`` is part of what the code produces.
+  "embeddedLanguageFormatting": "off"
+}
