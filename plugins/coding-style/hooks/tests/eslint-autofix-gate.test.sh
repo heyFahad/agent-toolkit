@@ -81,6 +81,9 @@ export function sign(value: number): number {
   if (value < 0) return -1;
   return 1;
 }
+const settings: any = { mode: 'dark', size: 1 };
+export const mode: string = settings.mode;
+export const size = settings.size;
 TS
 }
 
@@ -92,12 +95,17 @@ expect_styled() {
   grep -q 'if (value < 0) {' "$1" || fail "no braces added in $1"
   grep -q 'return String(value)' "$1" || fail "no arrow function block body in $1"
   grep -q 'eslint-disable-next-line' "$1" || fail "disable comment removed from $1"
+  grep -q 'const mode: string = settings.mode;' "$1" || fail "type annotation removed from $1"
+  grep -q 'const {size} = settings;' "$1" || fail "no destructuring in $1"
 }
 
 make_project "$scratch/direct" eslint@10 typescript@6 @typescript-eslint/parser@8 @typescript-eslint/eslint-plugin@8 &
 direct_install=$!
 make_project "$scratch/umbrella" eslint@10 typescript@6 typescript-eslint@8
 wait "$direct_install"
+# An ESLint 8 that predates string values for reportUnusedDisableDirectives, and
+# a typescript-eslint that ignores projectService.
+make_project "$scratch/legacy" eslint@8.50.0 typescript@5.1 @typescript-eslint/parser@5 @typescript-eslint/eslint-plugin@5
 [ ! -e "$scratch/umbrella/node_modules/@typescript-eslint" ] || fail 'the layout is not pnpm-style'
 
 for project in direct umbrella; do
@@ -120,6 +128,10 @@ TSX
     fail "expected only the promise condition to be reported in $file" "$output"
   echo "ESLint style rules applied to .ts and .tsx files ($project packages)"
 done
+
+expect_styled "$scratch/legacy/src/plain.ts"
+expect_styled "$scratch/legacy/src/component.tsx"
+echo 'ESLint style rules applied with older ESLint and typescript-eslint versions'
 
 file="$scratch/umbrella/src/broken.tsx"
 echo 'const broken: = 1;' > "$file"

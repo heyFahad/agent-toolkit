@@ -29,8 +29,9 @@ const JS_TS_FILES = ['**/*.js', '**/*.jsx', '**/*.ts', '**/*.tsx'];
 const config = [
   {
     // Disable comments for rules only the project's own config turns on look
-    // unused here, and --fix would delete them.
-    linterOptions: { reportUnusedDisableDirectives: 'off' },
+    // unused here, and --fix would delete them. Older ESLint 8 releases
+    // only take a boolean here.
+    linterOptions: { reportUnusedDisableDirectives: false },
   },
   {
     files: JS_TS_FILES,
@@ -106,6 +107,36 @@ if (tsParser) {
     files: ['**/*.ts', '**/*.tsx'],
     languageOptions: { parser: tsParser },
   });
+
+  // The fix for prefer-destructuring drops type annotations: it turns
+  // `const a: string = b.a` into `const {a} = b`. Make the rule skip annotated
+  // variables. It's changed in place rather than wrapped in a plugin so it keeps
+  // its name, and a project's disable comments for it still work.
+  const preferDestructuring = tryRequire('eslint/use-at-your-own-risk')?.builtinRules?.get(
+    'prefer-destructuring',
+  );
+
+  if (preferDestructuring) {
+    const { create } = preferDestructuring;
+
+    preferDestructuring.create = (context) => {
+      const listeners = create(context);
+
+      return {
+        ...listeners,
+        VariableDeclarator(node) {
+          if (!node.id.typeAnnotation) {
+            listeners.VariableDeclarator(node);
+          }
+        },
+      };
+    };
+  } else {
+    config.push({
+      files: ['**/*.ts', '**/*.tsx'],
+      rules: { 'prefer-destructuring': 'off' },
+    });
+  }
 }
 
 if (tsPlugin && tsParser) {
@@ -124,7 +155,10 @@ if (tsPlugin && tsParser) {
             ...noMisusedPromises,
             // Without type information the rule throws, so skip it.
             create(context) {
-              return context.sourceCode.parserServices?.program
+              const { parserServices } = context.sourceCode;
+
+              // typescript-eslint 5 sets program even without type information.
+              return parserServices?.program && parserServices.hasFullTypeInformation !== false
                 ? noMisusedPromises.create(context)
                 : {};
             },
