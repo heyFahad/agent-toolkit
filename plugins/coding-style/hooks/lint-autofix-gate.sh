@@ -12,6 +12,7 @@ set -uo pipefail
 INPUT=$(cat)
 LINTER_SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../linter" && pwd)"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/agent-toolkit/coding-style"
+INSTALL_SECONDS="${CODING_STYLE_INSTALL_SECONDS:-80}"
 SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/agent-toolkit/coding-style.local.json"
 
 # enabled_for DIR: whether the hook is on for the repo DIR is in. Prints an
@@ -29,11 +30,30 @@ enabled_for() {
     '[.repos[$key, $root].enabled] | all(. != false)' "$SETTINGS" >/dev/null
 }
 
+# said_recently NAME MINUTES: whether NAME was already reported in that time.
+# If not, it counts as reported from now on, so report it.
+said_recently() {
+  [ -z "$(find "$CACHE_DIR/$1" -mmin "-$2" 2>/dev/null)" ] || return 0
+  mkdir -p "$CACHE_DIR"
+  touch "$CACHE_DIR/$1"
+  return 1
+}
+
+# check_node: whether Node.js is new enough for the linter and its plugins.
+check_node() {
+  node -e 'const [major, minor] = process.versions.node.split(".").map(Number);
+    process.exit(major > 22 || (major === 22 && minor >= 13) || (major === 20 && minor >= 19) ? 0 : 1)' \
+    >/dev/null 2>&1 && return 0
+  said_recently node-too-old 10 ||
+    echo 'the linter needs Node.js 20.19, 22.13 or later on PATH, so style rules are not being applied.'
+  return 1
+}
+
 # install_linter: sets LINTER to the installed linter's folder. The folder is
 # named after the linter files' content, so a plugin update that changes them
 # gets a fresh install.
 install_linter() {
-  local staging output failed="$CACHE_DIR/install-failed"
+  local staging output pid seconds=0 failed="$CACHE_DIR/install-failed"
   LINTER="$CACHE_DIR/$(cat "$LINTER_SOURCE"/* | git hash-object --stdin)"
   [ ! -d "$LINTER" ] || return 0
 
@@ -47,11 +67,27 @@ install_linter() {
   staging=$(mktemp -d "$CACHE_DIR/staging.XXXXXX") || return 1
   cp "$LINTER_SOURCE"/* "$staging"
 
-  if ! output=$(cd "$staging" && pnpm install --frozen-lockfile --ignore-scripts --ignore-workspace \
-    --reporter=append-only --config.fetch-retries=1 --config.fetch-timeout=20000 2>&1); then
+  # Give up well before the hook's own timeout, which would kill the hook
+  # before it can say anything. Job control gives the install a process group
+  # of its own, so its children stop with it.
+  set -m
+  (cd "$staging" && exec pnpm install --frozen-lockfile --ignore-scripts --ignore-workspace \
+    --reporter=append-only --config.fetch-retries=1 --config.fetch-timeout=20000) >"$staging/install.log" 2>&1 &
+  pid=$!
+  set +m
+  while kill -0 "$pid" 2>/dev/null && [ "$seconds" -lt "$INSTALL_SECONDS" ]; do
+    sleep 1
+    seconds=$((seconds + 1))
+  done
+  if kill -- "-$pid" 2>/dev/null; then
+    echo "Stopped after $INSTALL_SECONDS seconds." >>"$staging/install.log"
+  fi
+
+  if ! wait "$pid" 2>/dev/null; then
+    output=$(tail -n 15 "$staging/install.log")
     rm -rf "$staging"
     touch "$failed"
-    printf 'could not install its linter, so style rules are not being applied. Next try in 10 minutes.\n\n%s\n' "$(tail -n 15 <<<"$output")"
+    printf 'could not install its linter, so style rules are not being applied. Next try in 10 minutes.\n\n%s\n' "$output"
     return 1
   fi
 
@@ -66,7 +102,7 @@ install_linter() {
 
 oxlint() {
   OXLINT_TSGOLINT_PATH="$LINTER/node_modules/.bin/tsgolint" \
-    "$LINTER/node_modules/.bin/oxlint" --disable-nested-config --format=unix "$@" 2>&1
+    "$LINTER/node_modules/.bin/oxlint" --disable-nested-config --no-ignore --format=unix "$@" 2>&1
 }
 
 lint_file() {
@@ -79,15 +115,15 @@ lint_file() {
   dir=$(cd "$(dirname "$1")" && pwd -P)
   name=$(basename "$1")
 
-  # Leave dependencies and build output alone.
-  case "$dir/" in */node_modules/*) return ;; esac
+  # Leave dependencies and build output alone. Oxlint refuses minified files.
+  case "$dir/$name" in */node_modules/* | *.min.js) return ;; esac
   ! git -C "$dir" check-ignore -q "$name" 2>/dev/null || return
 
   if ! output=$(enabled_for "$dir" 2>&1); then
     [ -z "$output" ] || printf 'could not read %s, so no file is being linted: %s\n' "$SETTINGS" "$output"
     return
   fi
-  install_linter || return
+  check_node && install_linter || return
 
   # One fix can make room for another, so repeat until the file settles.
   for _ in 1 2 3 4 5; do
@@ -100,11 +136,16 @@ lint_file() {
   [ "$status" -ne 0 ] || output=''
 
   if [[ "$name" = *.tsx ]]; then
-    # Keep only the rule's own lines: a tsconfig that TypeScript 7 rejects is
-    # reported as an issue too, and isn't this hook's business.
-    promises=$(cd "$dir" && oxlint -c "$LINTER/oxlintrc.types.json" --type-aware "$name" |
-      grep -F 'no-misused-promises')
-    [ -z "$promises" ] || output="${output:+$output$'\n'}$promises"
+    # A tsconfig with options TypeScript 7 dropped stops this rule. That's the
+    # project's choice, so mention it once a day and leave out the details.
+    promises=$(cd "$dir" && oxlint -c "$LINTER/oxlintrc.types.json" --type-aware "$name")
+    if [[ "$promises" = *'(tsconfig-error)'* ]]; then
+      said_recently "tsconfig-$(git hash-object --stdin <<<"${promises%%:*}")" 1440 ||
+        output="${output:+$output$'\n'}Could not check no-misused-promises: TypeScript 7 rejects ${promises%%:*}."
+    else
+      promises=$(grep -F 'no-misused-promises' <<<"$promises")
+      [ -z "$promises" ] || output="${output:+$output$'\n'}$promises"
+    fi
   fi
 
   if [ -n "$output" ]; then

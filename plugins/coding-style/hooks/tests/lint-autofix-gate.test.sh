@@ -58,8 +58,24 @@ output=$(PATH="$scratch/bin:$PATH" run_hook "$repo/src/offline.js")
 output=$(PATH="$scratch/bin:$PATH" run_hook "$repo/src/offline.js")
 [ -z "$output" ] || fail 'install failure reported on every edit' "$output"
 expect_line src/offline.js "$unstyled"
-rm "$cache/install-failed"
-echo 'A failed install is reported once'
+
+# Once the marker is old, it tries again. This time pnpm hangs.
+touch -t 202001010000 "$cache/install-failed"
+printf '#!/bin/bash\nsleep 300\n' > "$scratch/bin/pnpm"
+SECONDS=0
+output=$(PATH="$scratch/bin:$PATH" CODING_STYLE_INSTALL_SECONDS=2 run_hook "$repo/src/offline.js")
+[[ "$output" = *'could not install'*'2 seconds'* ]] || fail 'stalled install not reported' "$output"
+[ "$SECONDS" -lt 30 ] || fail "a stalled install held up the edit for $SECONDS seconds"
+
+printf '#!/bin/bash\nexit 1\n' > "$scratch/bin/node"
+chmod +x "$scratch/bin/node"
+output=$(PATH="$scratch/bin:$PATH" run_hook "$repo/src/offline.js")
+[[ "$output" = *'Node.js 20.19'* ]] || fail 'old Node.js not reported' "$output"
+output=$(PATH="$scratch/bin:$PATH" run_hook "$repo/src/offline.js")
+[ -z "$output" ] || fail 'old Node.js reported on every edit' "$output"
+[ -z "$(find "$cache" -name 'staging.*')" ] || fail 'failed installs left files behind'
+rm -rf "$cache"
+echo 'A failed or stalled install is reported once and retried later'
 
 # --- Two edits at once share one install ---------------------------------
 echo "$unstyled" > src/one.js
@@ -73,6 +89,7 @@ wait "$first"
 expect_line src/one.js "$styled"
 expect_line src/two.js "$styled"
 [ "$(find "$cache" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = 1 ] || fail 'leftovers in the cache' "$(ls "$cache")"
+[ -z "$(find "$cache" -mindepth 2 -maxdepth 2 -name 'staging.*')" ] || fail 'one install was moved into the other'
 [ ! -e "$repo/package.json" ] || fail 'the repo was changed by the install'
 echo 'The linter installs once, outside the repo'
 
@@ -109,6 +126,7 @@ import zed from 'zed';
 import { near } from './near';" ] || fail "imports not sorted in $file" "$(cat "$file")"
   expect_line "$file" "=> {return $markup}"
   expect_line "$file" 'if (value < 0) {return -1;}'
+  [ -z "$(grep -A1 'return -1;}' "$file" | tail -1)" ] || fail "no blank line after a block in $file" "$(cat "$file")"
   expect_line "$file" 'const {size} = settings;'
   expect_line "$file" 'const kept = settings.kept;'
   expect_line "$file" 'eslint-disable-next-line react-hooks/exhaustive-deps'
@@ -118,6 +136,42 @@ echo 'Style rules applied to .js, .jsx, .ts and .tsx files'
 
 echo "jest.mock('x', () => ({ a: 1 }));" > src/mock.test.js
 expect_untouched "$repo/src/mock.test.js"
+
+# --- Fixes that would change what the code does --------------------------
+cat > src/unsafe.ts <<'TS'
+import { Color } from './color';
+export const NEXT_PUBLIC_URL = process.env.NEXT_PUBLIC_URL;
+export const VITE_KEY = import.meta.env.VITE_KEY;
+export const Red = Color.Red;
+// eslint-disable-next-line @typescript-eslint/prefer-destructuring
+export const kept = Red.kept;
+// eslint-disable-next-line radix -- a reason
+export const ten = parseInt('1', 10);
+/* eslint-disable prefer-destructuring */
+export const off = Red.off;
+/* eslint-enable prefer-destructuring */
+TS
+expect_untouched "$repo/src/unsafe.ts"
+
+cat > src/ordered.ts <<'TS'
+// eslint-disable-next-line import/order -- has to load first
+import tracer from './tracer';
+import express from 'express';
+export default [tracer, express];
+TS
+expect_untouched "$repo/src/ordered.ts"
+
+cat > src/ordered.js <<'JS'
+const tracer = require('./tracer').init();
+const express = require('express');
+module.exports = [tracer, express];
+JS
+expect_untouched "$repo/src/ordered.js"
+
+printf "const near = require('./near');\nconst zed = require('zed');\nmodule.exports = [near, zed];\n" > src/plain.js
+expect_quiet "$repo/src/plain.js"
+[[ "$(head -1 src/plain.js)" = *"'zed'"* ]] || fail 'plain requires not sorted' "$(cat src/plain.js)"
+echo 'Fixes that would change behaviour are left out'
 
 # --- What can't be fixed is reported -------------------------------------
 echo 'export const _secret = 1;' > src/name.ts
@@ -149,12 +203,11 @@ if (save()) {
   throw new Error('always true');
 }
 TSX
-# The second config is one TypeScript 7 rejects. Only the rule is reported.
-for tsconfig in '{"compilerOptions": {"strict": true}}' '{"compilerOptions": {"baseUrl": ".", "target": "es5"}}'; do
-  echo "$tsconfig" > tsconfig.json
-  output=$(run_hook "$repo/src/promise.tsx")
-  [[ "$output" != *tsconfig* ]] || fail 'tsconfig problem reported' "$output"
-done
+# TypeScript 7 rejects this config, so the rule can't run.
+echo '{"compilerOptions": {"baseUrl": "."}}' > tsconfig.json
+output=$(run_hook "$repo/src/promise.tsx")
+[[ "$output" = *'no-misused-promises'*'tsconfig'* ]] || fail 'skipped promise rule not reported' "$output"
+expect_quiet "$repo/src/promise.tsx"
 echo '{"compilerOptions": {"strict": true}}' > tsconfig.json
 output=$(run_hook "$repo/src/promise.tsx")
 [ "$(grep -c 'no-misused-promises' <<<"$output")" = 1 ] && [[ "$output" = *'promise.tsx:3:5'* ]] ||
@@ -166,6 +219,8 @@ echo "$unstyled" | tee dist/built.js node_modules/dep/index.js src/notes.md > /d
 expect_untouched "$repo/dist/built.js"
 expect_untouched "$repo/node_modules/dep/index.js"
 expect_untouched "$repo/src/notes.md"
+echo "$unstyled" > src/lib.min.js
+expect_untouched "$repo/src/lib.min.js"
 expect_quiet "$repo/src/missing.js"
 
 mkdir -p "$XDG_CONFIG_HOME/agent-toolkit"
@@ -186,9 +241,11 @@ echo 'Ignored files and switched-off repos are left alone'
 
 # --- The repo's own setup doesn't matter ---------------------------------
 echo '{"rules": {"no-debugger": "error"}, "ignorePatterns": ["**"]}' > .oxlintrc.json
+echo '**' > src/.eslintignore
 printf 'debugger;\n%s\n' "$unstyled" > src/own.js
 expect_quiet "$repo/src/own.js"
 expect_line src/own.js "$styled"
+rm src/.eslintignore
 ln -s "$repo" "$scratch/link"
 echo "$unstyled" > src/linked.js
 expect_quiet "$scratch/link/src/linked.js"

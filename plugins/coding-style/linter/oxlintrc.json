@@ -1,11 +1,7 @@
 {
   // The style rules, for every JS/TS file the hook sees. Comments are allowed.
   "plugins": ["eslint"],
-  "jsPlugins": [
-    "@stylistic/eslint-plugin",
-    { "name": "import-order", "specifier": "eslint-plugin-import-x" },
-    "./redundant-radix.mjs"
-  ],
+  "jsPlugins": ["@stylistic/eslint-plugin", "./coding-style.mjs"],
   "categories": { "correctness": "off" },
   "rules": {
     // Always brace conditionals and loops, even single-statement bodies,
@@ -23,8 +19,9 @@
     "no-underscore-dangle": ["error", { "allow": ["_id"] }],
 
     // Prefer object destructuring when pulling a single property off an object
-    // (not enforced for arrays). Variables with a type annotation are skipped.
-    "prefer-destructuring": [
+    // (not enforced for arrays). Skips type annotations, environment variables
+    // and enums, where the fix would do harm.
+    "coding-style/prefer-destructuring": [
       "error",
       { "VariableDeclarator": { "object": true, "array": false } },
       { "enforceForRenamedProperties": false }
@@ -35,8 +32,9 @@
 
     // Import ordering: builtin -> external -> internal -> parent -> sibling ->
     // index, blank line between groups, alphabetized case-insensitively within
-    // a group, react pinned first in external.
-    "import-order/order": [
+    // a group, react pinned first in external. Skips files that mark an import's
+    // position with a disable comment, or run code in a require line.
+    "coding-style/order": [
       "error",
       {
         "groups": ["builtin", "external", "internal", "parent", "sibling", "index"],
