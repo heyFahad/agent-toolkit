@@ -36,6 +36,7 @@ If there's no conflict and no extra file, open the pre-prod PR directly from the
 ## The `conflicts/...` branch
 
 - **Never** merge the pre-prod branch into your feature branch, and **never** merge your feature branch directly into the pre-prod branch outside of a PR. Both pollute the feature branch's history (which still needs to merge cleanly into `main` later) and bypass review.
+- **Never move the feature branch back** to an older `main` commit that the pre-prod branch already has, to make the conflicts go away. It has to stay on the latest `main` it was cut from.
 - **Never cherry-pick** the feature's commits onto a branch off the pre-prod branch either. Cherry-picks are new commits with different hashes, so the same change ends up in history twice.
 - Instead, branch `conflicts/<ticket>-<short-slug>` off the **latest** pre-prod branch and merge the feature branch into it:
 

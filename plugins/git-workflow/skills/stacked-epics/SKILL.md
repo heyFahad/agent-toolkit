@@ -13,7 +13,7 @@ As in that skill, `main` below is short for the repo's default branch, and "the 
 
 ## Trunk branch
 
-Create a parent/trunk branch for the epic off `main`, named `feature/<EPIC-TICKET>-<slug>`. Open one draft PR from it against `main`. It stays open for the epic's lifetime as a tracking/integration PR, not something reviewed line-by-line (the subtask PRs are the real review surface). Apply the `production` label here only, never on subtask PRs.
+Create a parent/trunk branch for the epic off the latest `main` (`git fetch origin` first, then branch from `origin/main`), named `feature/<EPIC-TICKET>-<slug>`. Open one draft PR from it against `main`. It stays open for the epic's lifetime as a tracking/integration PR, not something reviewed line-by-line (the subtask PRs are the real review surface). Apply the `production` label here only, never on subtask PRs.
 
 ## Subtask branches never get the standalone dual-PR treatment
 

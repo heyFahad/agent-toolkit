@@ -31,7 +31,20 @@ Without the script (a tool that only installed this skill's text), do the same b
 
 ## Branching
 
-- Every new branch (feature, fix, or hotfix) is created off **`main`**. `main` is the source of truth, not the pre-prod branch.
+- Every new branch (feature, fix, or hotfix) is created off the **latest `main`**. `main` is the source of truth, not the pre-prod branch.
+- Fetch first, every time, and branch from `origin/main` rather than the local `main`, which may be behind:
+
+  ```bash
+  git fetch origin
+  git switch -c <branch> --no-track origin/main
+  # or, in a worktree of its own:
+  git worktree add -b <branch> --no-track <path> origin/main
+  ```
+
+  `--no-track` keeps the new branch from tracking `main`.
+- A session can start on a branch the app already made for it (`claude/<name>`), cut from an old `main`. If that branch has no commits of its own and the tree is clean, create the ticket's branch with the commands above before writing any code.
+- Work that targets another long-running branch, or a base the user names, starts from the latest tip of that branch instead, fetched the same way.
+- Never start a branch from an older commit of `main`, or rebase it back onto one, because the latest `main` conflicts with the pre-prod branch. The commit both branches share can look like a neat way to get two clean PRs, but the work is then written and checked against code that `main` has already replaced. Keep the branch on the latest `main` and let the pre-prod PR go out from a `conflicts/...` branch (see `clean-preprod-pr`).
 
 ## Review your own diff before opening PRs
 
