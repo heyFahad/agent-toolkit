@@ -4,7 +4,7 @@
   "interface": {
     "displayName": "Coding Style",
     "shortDescription": "JavaScript/TypeScript coding style enforcement",
-    "longDescription": "Shareable ESLint flat config plus an auto-fix hook that runs on every edited JS/TS file, so style rules are enforced immediately instead of relying on being remembered.",
+    "longDescription": "An auto-fix hook that runs its own pinned Oxlint on every edited JS/TS file, so style rules are enforced immediately instead of relying on being remembered.",
     "developerName": "Fahad Javed",
     "category": "Developer Tools",
     "capabilities": [
@@ -15,7 +15,7 @@
       "Check this file against the project's JS/TS style rules"
     ]
   },
-  "version": "1.0.2",
+  "version": "2.0.0",
   "author": {
     "name": "Fahad Javed",
     "email": "fahad@heyfahad.dev",

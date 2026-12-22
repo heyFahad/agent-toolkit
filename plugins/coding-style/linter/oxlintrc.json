@@ -1,0 +1,62 @@
+{
+  // The style rules, for every JS/TS file the hook sees. Comments are allowed.
+  "plugins": ["eslint"],
+  "jsPlugins": [
+    "@stylistic/eslint-plugin",
+    { "name": "import-order", "specifier": "eslint-plugin-import-x" },
+    "./redundant-radix.mjs"
+  ],
+  "categories": { "correctness": "off" },
+  "rules": {
+    // Always brace conditionals and loops, even single-statement bodies,
+    // followed by a blank line before the next statement.
+    "curly": ["error", "all"],
+    "@stylistic/padding-line-between-statements": [
+      "error",
+      { "blankLine": "always", "prev": "block-like", "next": "*" }
+    ],
+
+    // Arrow functions use an explicit block body with an explicit return.
+    "arrow-body-style": ["error", "always"],
+
+    // No leading/trailing-underscore identifiers, except Mongo's _id.
+    "no-underscore-dangle": ["error", { "allow": ["_id"] }],
+
+    // Prefer object destructuring when pulling a single property off an object
+    // (not enforced for arrays). Variables with a type annotation are skipped.
+    "prefer-destructuring": [
+      "error",
+      { "VariableDeclarator": { "object": true, "array": false } },
+      { "enforceForRenamedProperties": false }
+    ],
+
+    // parseInt only takes an explicit radix when it isn't the default (10).
+    "coding-style/redundant-radix": "error",
+
+    // Import ordering: builtin -> external -> internal -> parent -> sibling ->
+    // index, blank line between groups, alphabetized case-insensitively within
+    // a group, react pinned first in external.
+    "import-order/order": [
+      "error",
+      {
+        "groups": ["builtin", "external", "internal", "parent", "sibling", "index"],
+        "newlines-between": "always",
+        "alphabetize": { "order": "asc", "caseInsensitive": true },
+        "pathGroups": [{ "pattern": "react", "group": "external", "position": "before" }],
+        "pathGroupsExcludedImportTypes": ["react"]
+      }
+    ],
+
+    // Whether a project already has structured logging is a judgment call (see
+    // the coding-style-defaults skill), so this is a warning, not an error.
+    "no-console": "warn"
+  },
+  "overrides": [
+    {
+      // jest.mock('x', () => ({...})) factories are the near-universal Jest
+      // idiom for an implicit-return arrow, so leave arrows alone in tests.
+      "files": ["**/*.test.*", "**/*.spec.*", "**/__mocks__/**"],
+      "rules": { "arrow-body-style": "off" }
+    }
+  ]
+}

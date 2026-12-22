@@ -8,7 +8,7 @@ A personal git/PR workflow, Jira lifecycle, coding style, and writing-convention
 - [`pr-conventions`](plugins/pr-conventions): PR title format, commit message format, no AI attribution footers, a fresh-context reviewer for your own diffs and other people's PRs, giving a review on someone else's PR (inline comments in a pending review, with a guard hook)
 - [`atlassian-workflow`](plugins/atlassian-workflow): `twg` CLI over the Atlassian MCP (with a gate hook), reading a Jira ticket in full before starting, Jira ticket lifecycle
 - [`writing-conventions`](plugins/writing-conventions): per-surface hyperlink/formatting rules, an anti-AI-slop humanizing pass
-- [`coding-style`](plugins/coding-style): a shareable ESLint config plus an auto-fix hook
+- [`coding-style`](plugins/coding-style): a hook that fixes the style of every edited JS/TS file with its own pinned Oxlint, whatever the repo has installed, with an off switch per repo
 - [`dev-stack`](plugins/dev-stack): a `devstack` command that starts only the local services a change needs, on their own Node version, Doppler config and port, gated on health checks
 - [`timesheet`](plugins/timesheet): a `worklog` skill that turns rough notes, calendar events, pull request reviews and Claude Code sessions into a reviewed CSV in the columns your time-tracking portal imports, and leaves out rows it already exported. Your teams, rules and export record stay in `~/.worklog`. In Codex it only finds Claude Code sessions, and calendar writes rely on the skill asking first, with no hook behind it
 

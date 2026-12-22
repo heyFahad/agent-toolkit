@@ -1,0 +1,209 @@
+#!/bin/bash
+# Runs the real linter: the hook's own install step downloads it once with pnpm
+# into a scratch cache, so this needs network access.
+set -euo pipefail
+
+hook="$(cd "$(dirname "$0")/.." && pwd)/lint-autofix-gate.sh"
+# The real path, so that the symlink case below is the only symlink.
+scratch=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$scratch"' EXIT
+export XDG_CACHE_HOME="$scratch/cache" XDG_CONFIG_HOME="$scratch/config"
+cache="$XDG_CACHE_HOME/agent-toolkit/coding-style"
+
+fail() {
+  printf 'FAIL: %s\n' "$@" >&2
+  exit 1
+}
+
+# run_hook PATH: what the agent is told after an edit to PATH.
+run_hook() {
+  local output
+  output=$(jq -n --arg path "$1" '{tool_name: "Edit", tool_input: {file_path: $path}}' | bash "$hook")
+  [ -z "$output" ] || jq -er '.hookSpecificOutput | select(.hookEventName == "PostToolUse").additionalContext' <<<"$output"
+}
+
+expect_quiet() {
+  local output
+  output=$(run_hook "$1")
+  [ -z "$output" ] || fail "unexpected output for $1" "$output"
+}
+
+expect_line() { grep -qF -- "$2" "$1" || fail "expected '$2' in $1:" "$(cat "$1")"; }
+
+expect_untouched() {
+  local before
+  before=$(cat "$1")
+  expect_quiet "$1"
+  [ "$(cat "$1")" = "$before" ] || fail "$1 was changed" "$(cat "$1")"
+}
+
+unstyled='export const inc = (x) => x + 1;'
+styled='=> {return x + 1}'
+
+# A repo with no linter, no node_modules and no package.json.
+repo="$scratch/repo"
+mkdir -p "$repo/src" "$repo/dist" "$repo/node_modules/dep"
+cd "$repo"
+git init -q
+git remote add origin git@github.com:Acme/Web.git
+echo dist > .gitignore
+
+# --- A failed install is reported once, then retried later ---------------
+mkdir "$scratch/bin"
+printf '#!/bin/bash\necho "pnpm error network unreachable" >&2\nexit 1\n' > "$scratch/bin/pnpm"
+chmod +x "$scratch/bin/pnpm"
+echo "$unstyled" > src/offline.js
+output=$(PATH="$scratch/bin:$PATH" run_hook "$repo/src/offline.js")
+[[ "$output" = *'could not install'*'network unreachable'* ]] || fail 'install failure not reported' "$output"
+output=$(PATH="$scratch/bin:$PATH" run_hook "$repo/src/offline.js")
+[ -z "$output" ] || fail 'install failure reported on every edit' "$output"
+expect_line src/offline.js "$unstyled"
+rm "$cache/install-failed"
+echo 'A failed install is reported once'
+
+# --- Two edits at once share one install ---------------------------------
+echo "$unstyled" > src/one.js
+echo "$unstyled" > src/two.js
+run_hook "$repo/src/one.js" > "$scratch/one.out" &
+first=$!
+run_hook "$repo/src/two.js" > "$scratch/two.out"
+wait "$first"
+[ ! -s "$scratch/one.out" ] && [ ! -s "$scratch/two.out" ] ||
+  fail 'unexpected output from parallel edits' "$(cat "$scratch/one.out" "$scratch/two.out")"
+expect_line src/one.js "$styled"
+expect_line src/two.js "$styled"
+[ "$(find "$cache" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = 1 ] || fail 'leftovers in the cache' "$(ls "$cache")"
+[ ! -e "$repo/package.json" ] || fail 'the repo was changed by the install'
+echo 'The linter installs once, outside the repo'
+
+# --- The style rules, in each kind of file -------------------------------
+for ext in js jsx ts tsx; do
+  file="src/style.$ext"
+  type='' markup="'x'"
+  case $ext in ts*) type=': string' ;; esac
+  case $ext in *x) markup='<b>x</b>' ;; esac
+  cat > "$file" <<CODE
+import { near } from './near';
+import zed from 'zed';
+import fs from 'node:fs';
+// eslint-disable-next-line react-hooks/exhaustive-deps
+export const view = () => $markup;
+export function sign(value) {
+  if (value < 0) return -1;
+  return 1;
+}
+const settings = JSON.parse(fs.readFileSync(near(zed), 'utf8'));
+export const { size: width } = settings;
+export const size = settings.size;
+export const mode$type = settings.mode;
+// eslint-disable-next-line prefer-destructuring
+export const kept = settings.kept;
+export const count = parseInt(kept);
+CODE
+  output=$(run_hook "$repo/$file")
+  [ -z "$output" ] || fail "unexpected issues in $file" "$output"
+  [ "$(head -5 "$file")" = "import fs from 'node:fs';
+
+import zed from 'zed';
+
+import { near } from './near';" ] || fail "imports not sorted in $file" "$(cat "$file")"
+  expect_line "$file" "=> {return $markup}"
+  expect_line "$file" 'if (value < 0) {return -1;}'
+  expect_line "$file" 'const {size} = settings;'
+  expect_line "$file" 'const kept = settings.kept;'
+  expect_line "$file" 'eslint-disable-next-line react-hooks/exhaustive-deps'
+  [ -z "$type" ] || expect_line "$file" 'const mode: string = settings.mode;'
+done
+echo 'Style rules applied to .js, .jsx, .ts and .tsx files'
+
+echo "jest.mock('x', () => ({ a: 1 }));" > src/mock.test.js
+expect_untouched "$repo/src/mock.test.js"
+
+# --- What can't be fixed is reported -------------------------------------
+echo 'export const _secret = 1;' > src/name.ts
+output=$(run_hook "$repo/src/name.ts")
+[[ "$output" = *"$repo/src/name.ts"*'no-underscore-dangle'* ]] || fail 'issue not reported' "$output"
+echo 'const broken: = 1;' > src/broken.ts
+output=$(run_hook "$repo/src/broken.ts")
+[[ "$output" = *'Unexpected token'* ]] || fail 'syntax error not reported' "$output"
+
+cat > src/radix.ts <<'TS'
+export const redundant = parseInt('1', 10);
+export const member = Number.parseInt('1', 10);
+export const plain = parseInt('1');
+export const octal = parseInt('1', 8);
+export function local(parseInt: (text: string, base: number) => number): number {
+  return parseInt('1', 10);
+}
+TS
+output=$(run_hook "$repo/src/radix.ts")
+[ "$(grep -o 'radix.ts:[0-9]*' <<<"$output")" = $'radix.ts:1\nradix.ts:2' ] ||
+  fail 'expected only the redundant radixes to be reported' "$output"
+expect_line src/radix.ts "redundant = parseInt('1', 10);"
+
+# --- The type-aware promise rule -----------------------------------------
+cat > src/promise.tsx <<'TSX'
+declare function save(): Promise<boolean>;
+export const button = <button onClick={async () => { await save(); }} />;
+if (save()) {
+  throw new Error('always true');
+}
+TSX
+# The second config is one TypeScript 7 rejects. Only the rule is reported.
+for tsconfig in '{"compilerOptions": {"strict": true}}' '{"compilerOptions": {"baseUrl": ".", "target": "es5"}}'; do
+  echo "$tsconfig" > tsconfig.json
+  output=$(run_hook "$repo/src/promise.tsx")
+  [[ "$output" != *tsconfig* ]] || fail 'tsconfig problem reported' "$output"
+done
+echo '{"compilerOptions": {"strict": true}}' > tsconfig.json
+output=$(run_hook "$repo/src/promise.tsx")
+[ "$(grep -c 'no-misused-promises' <<<"$output")" = 1 ] && [[ "$output" = *'promise.tsx:3:5'* ]] ||
+  fail 'expected only the promise condition to be reported' "$output"
+echo 'Remaining issues are reported to the agent'
+
+# --- Files and repos to leave alone --------------------------------------
+echo "$unstyled" | tee dist/built.js node_modules/dep/index.js src/notes.md > /dev/null
+expect_untouched "$repo/dist/built.js"
+expect_untouched "$repo/node_modules/dep/index.js"
+expect_untouched "$repo/src/notes.md"
+expect_quiet "$repo/src/missing.js"
+
+mkdir -p "$XDG_CONFIG_HOME/agent-toolkit"
+settings="$XDG_CONFIG_HOME/agent-toolkit/coding-style.local.json"
+echo "$unstyled" > src/off.js
+echo '{"repos": {"acme/web": {"enabled": false}}}' > "$settings"
+expect_untouched "$repo/src/off.js"
+jq -n --arg root "$repo" '{repos: {($root): {enabled: false}}}' > "$settings"
+expect_untouched "$repo/src/off.js"
+echo '{"repos": {"acme/web": ' > "$settings"
+output=$(run_hook "$repo/src/off.js")
+[[ "$output" = *"$settings"* ]] || fail 'broken settings file not reported' "$output"
+expect_line src/off.js "$unstyled"
+echo '{"repos": {"acme/other": {"enabled": false}}}' > "$settings"
+expect_quiet "$repo/src/off.js"
+expect_line src/off.js "$styled"
+echo 'Ignored files and switched-off repos are left alone'
+
+# --- The repo's own setup doesn't matter ---------------------------------
+echo '{"rules": {"no-debugger": "error"}, "ignorePatterns": ["**"]}' > .oxlintrc.json
+printf 'debugger;\n%s\n' "$unstyled" > src/own.js
+expect_quiet "$repo/src/own.js"
+expect_line src/own.js "$styled"
+ln -s "$repo" "$scratch/link"
+echo "$unstyled" > src/linked.js
+expect_quiet "$scratch/link/src/linked.js"
+expect_line src/linked.js "$styled"
+echo 'The repo linter config and symlinked paths make no difference'
+
+# --- Codex patches -------------------------------------------------------
+echo "$unstyled" > 'src/added file.ts'
+echo 'export const _moved = 1;' > src/modified.jsx
+echo "$unstyled" > src/unlisted.js
+response=$'Exit code: 0\nOutput:\nSuccess. Updated the following files:\nA src/added file.ts\nM src/modified.jsx\nD src/deleted.js\nM src/notes.md\n'
+output=$(jq -n --arg response "$response" '{tool_name: "apply_patch", tool_response: $response}' | bash "$hook")
+jq -e '.hookSpecificOutput.additionalContext | contains("modified.jsx")' <<<"$output" >/dev/null
+expect_line 'src/added file.ts' "$styled"
+expect_line src/unlisted.js "$unstyled"
+output=$(jq -n '{tool_name: "apply_patch", tool_response: "Exit code: 1\nM src/modified.jsx"}' | bash "$hook")
+[ -z "$output" ] || fail 'failed patch was linted' "$output"
+echo 'Codex patches lint only the files they changed'

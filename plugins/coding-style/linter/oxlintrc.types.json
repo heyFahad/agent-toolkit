@@ -1,0 +1,10 @@
+{
+  // Rules that need type information, run on .tsx files only: allow an async
+  // function as a JSX event handler (onClick={async () => {...}}), and flag the
+  // other misused promises.
+  "plugins": ["typescript"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "typescript/no-misused-promises": ["error", { "checksVoidReturn": { "attributes": false } }]
+  }
+}

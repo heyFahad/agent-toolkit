@@ -12,11 +12,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install pnpm
+        # The coding-style hook uses it to get its linter.
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
       - name: Install Claude Code and Codex CLIs
-        # Standalone installers, not a package manager: nothing else in this
-        # repo needs Node.js, and this matches how these CLIs actually get
-        # installed day to day. Both target $HOME/.local/bin by default
-        # (confirmed from each installer's own source), which isn't on PATH
+        # Standalone installers, not a package manager: this matches how
+        # these CLIs actually get installed day to day. Both target
+        # $HOME/.local/bin by default (confirmed from each installer's own source), which isn't on PATH
         # for a non-interactive shell like this one, so it's added explicitly
         # for the rest of the job's steps.
         run: |
