@@ -3,3 +3,4 @@ node_modules/
 .superpowers/
 *.log
 *.local.json
+__pycache__/

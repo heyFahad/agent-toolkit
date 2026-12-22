@@ -104,6 +104,19 @@
         "installation": "AVAILABLE",
         "authentication": "ON_USE"
       }
+    },
+    {
+      "name": "timesheet",
+      "description": "Turn rough notes into a reviewed timesheet CSV for any time-tracking portal",
+      "category": "productivity",
+      "source": {
+        "source": "local",
+        "path": "./plugins/timesheet"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      }
     }
   ]
 }

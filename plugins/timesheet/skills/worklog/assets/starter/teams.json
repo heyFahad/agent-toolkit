@@ -1,0 +1,17 @@
+{
+  "tag_lists": {
+    "general": [
+      "Meeting",
+      "Coding",
+      "Code Review",
+      "Testing",
+      "Debugging",
+      "Deployment",
+      "Documentation",
+      "Planning",
+      "Training/Learning",
+      "Other"
+    ]
+  },
+  "teams": {}
+}
