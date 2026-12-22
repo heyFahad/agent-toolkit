@@ -15,9 +15,11 @@ This plugin's `eslint.config.js` mechanically enforces most of this: the `eslint
 - Arrow functions: explicit block body + explicit `return` (exception: `jest.mock(...)` factory callbacks, approximated via a test-file glob since ESLint can't target a specific call site).
 - Import ordering and grouping (only if `eslint-plugin-import` is installed in the target repo).
 - No leading/trailing-underscore identifiers except `_id`.
-- Prefer object destructuring for a single property.
+- Prefer object destructuring for a single property, unless the variable has a type annotation.
 - `parseInt` radix only when non-default.
-- TSX: `@typescript-eslint/no-misused-promises` with `checksVoidReturn.attributes: false` (only if `@typescript-eslint` is installed in the target repo).
+- TSX: `@typescript-eslint/no-misused-promises` with `checksVoidReturn.attributes: false` (only with typescript-eslint 8 or later and a tsconfig that covers the file, since the rule needs type information).
+
+The rules apply to `.ts` and `.tsx` files only if the target repo has `typescript-eslint` or `@typescript-eslint/parser` installed. Without a TypeScript parser, ESLint reports a parsing error on type annotations and no rule runs.
 
 ## What's a judgment call, not a lint rule
 
