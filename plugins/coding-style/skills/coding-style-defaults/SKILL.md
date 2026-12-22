@@ -17,7 +17,9 @@ This plugin's `eslint.config.js` mechanically enforces most of this: the `eslint
 - No leading/trailing-underscore identifiers except `_id`.
 - Prefer object destructuring for a single property.
 - `parseInt` radix only when non-default.
-- TSX: `@typescript-eslint/no-misused-promises` with `checksVoidReturn.attributes: false` (only if `@typescript-eslint` is installed in the target repo).
+- TSX: `@typescript-eslint/no-misused-promises` with `checksVoidReturn.attributes: false` (only if a tsconfig covers the file, since the rule needs type information).
+
+The rules apply to `.ts` and `.tsx` files only if the target repo has `typescript-eslint` or `@typescript-eslint/parser` installed. Without a TypeScript parser, ESLint reports a parsing error on type annotations and no rule runs.
 
 ## What's a judgment call, not a lint rule
 

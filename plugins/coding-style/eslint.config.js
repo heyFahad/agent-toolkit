@@ -1,10 +1,12 @@
 'use strict';
 
+const path = require('node:path');
+
 // Shareable flat ESLint config implementing this toolkit's default JS/TS style.
 // Designed to degrade gracefully: the rules below need no plugin at all.
-// import/order and the TSX-specific rule only activate if the target
-// repo already has eslint-plugin-import / @typescript-eslint installed -
-// this config never fails to load just because those aren't present.
+// import/order, TypeScript parsing and the TSX-specific rule only activate if
+// the target repo already has eslint-plugin-import / typescript-eslint
+// installed - this config never fails to load just because those aren't present.
 
 function tryRequire(name) {
   try {
@@ -16,12 +18,20 @@ function tryRequire(name) {
 }
 
 const importPlugin = tryRequire('eslint-plugin-import');
-const tsPlugin = tryRequire('@typescript-eslint/eslint-plugin');
-const tsParser = tryRequire('@typescript-eslint/parser');
+// Under pnpm, a repo that installs only the typescript-eslint umbrella package
+// can't resolve the two packages it wraps, so take them from the umbrella.
+const tsPlugin =
+  tryRequire('@typescript-eslint/eslint-plugin') ?? tryRequire('typescript-eslint')?.plugin;
+const tsParser = tryRequire('@typescript-eslint/parser') ?? tryRequire('typescript-eslint')?.parser;
 
 const JS_TS_FILES = ['**/*.js', '**/*.jsx', '**/*.ts', '**/*.tsx'];
 
 const config = [
+  {
+    // Disable comments for rules only the project's own config turns on look
+    // unused here, and --fix would delete them.
+    linterOptions: { reportUnusedDisableDirectives: 'off' },
+  },
   {
     files: JS_TS_FILES,
     rules: {
@@ -91,14 +101,65 @@ if (importPlugin) {
   });
 }
 
+if (tsParser) {
+  config.push({
+    files: ['**/*.ts', '**/*.tsx'],
+    languageOptions: { parser: tsParser },
+  });
+}
+
 if (tsPlugin && tsParser) {
+  const noMisusedPromises = tsPlugin.rules['no-misused-promises'];
+
+  config.push({
+    // Register every rule, not just the one used below: ESLint reports a
+    // disable comment that names a rule it can't find.
+    files: ['**/*.ts', '**/*.tsx'],
+    plugins: {
+      '@typescript-eslint': {
+        ...tsPlugin,
+        rules: {
+          ...tsPlugin.rules,
+          'no-misused-promises': {
+            ...noMisusedPromises,
+            // Without type information the rule throws, so skip it.
+            create(context) {
+              return context.sourceCode.parserServices?.program
+                ? noMisusedPromises.create(context)
+                : {};
+            },
+          },
+        },
+      },
+    },
+  });
+
   config.push({
     // TSX/React projects: allow an async function as a JSX/DOM event-handler
     // attribute (e.g. onClick={async () => {...}}) without a false-positive
     // "misused promise" flag.
     files: ['**/*.tsx'],
-    languageOptions: { parser: tsParser },
-    plugins: { '@typescript-eslint': tsPlugin },
+    languageOptions: {
+      parser: {
+        ...tsParser,
+        // The rule needs type information, but asking for it is a parse error
+        // when no tsconfig covers the file. Parse without it in that case, so
+        // the style rules still run.
+        parseForESLint(code, options) {
+          try {
+            return tsParser.parseForESLint(code, {
+              ...options,
+              projectService: true,
+              // The search for a tsconfig stops at this directory, and the hook
+              // runs ESLint from the edited file's own directory.
+              tsconfigRootDir: path.parse(process.cwd()).root,
+            });
+          } catch {
+            return tsParser.parseForESLint(code, options);
+          }
+        },
+      },
+    },
     rules: {
       '@typescript-eslint/no-misused-promises': [
         'error',
